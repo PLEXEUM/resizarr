@@ -597,16 +597,24 @@ async def run_resizarr(
                     sample_titles = [r.get('title', 'Unknown')[:50] for r in wrong_tmdb_id[:3]]
                     logger.info(f"   📌 Sample releases with wrong TMDB ID: {', '.join(sample_titles)}")
 
-            # COMBINE TMDB and title matches (don't just fall back - include ALL matches)
-            releases = tmdb_matched + title_matched
-            
-            # If still nothing, keep ALL releases (last resort - captures everything)
-            if releases:
-                logger.info(f"Kept {len(releases)} of {original_count} releases for '{movie_title}' ({len(tmdb_matched)} TMDB matches, {len(title_matched)} title matches)")
+
+            # STRICT TMDB-FIRST: If any TMDB matches exist, trust them exclusively.
+            # Title matches are ONLY a fallback when there are zero TMDB matches.
+            # This prevents short/common titles (e.g. "Falling") from substring-matching
+            # unrelated releases (e.g. "Falling into Place 2026").
+            if tmdb_matched:
+                releases = tmdb_matched
+                if title_matched:
+                    logger.info(f"Dropped {len(title_matched)} title-only matches for '{movie_title}' (using {len(tmdb_matched)} TMDB matches)")
+                logger.info(f"Kept {len(releases)} of {original_count} releases for '{movie_title}' ({len(tmdb_matched)} TMDB matches)")
+            elif title_matched:
+                # No TMDB matches at all - fall back to title matches only
+                releases = title_matched
+                logger.info(f"No TMDB matches, using {len(title_matched)} title matches for '{movie_title}' (of {original_count} total)")
             else:
-                # Keep all releases - better to have false positives than miss valid releases
-                releases = releases  # Keep the original list (all releases)
-                logger.info(f"No TMDB or title matches, keeping all {original_count} releases for '{movie_title}' (last resort)")
+                # No TMDB and no title matches - skip this movie entirely (no random grabs)
+                releases = []
+                logger.info(f"No TMDB or title matches for '{movie_title}' - skipping (of {original_count} total)")
             
             # Filter out releases that Radarr couldn't parse
             releases = [r for r in releases if "Unable to parse release" not in r.get("rejections", [])]
