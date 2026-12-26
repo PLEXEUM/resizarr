@@ -1,14 +1,17 @@
 """Run with: python -m unittest discover tests"""
 import json
+import tempfile
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
 from app.core.season_replacer import advance_season_replacement, select_episode_files, start_season_replacement
 from app.core.replacer import ReplacementError
-from app.core.season_scanner import find_oversized_seasons, next_batch, pick_season_pack
+from app.core.season_scanner import find_oversized_seasons, next_batch, pick_season_pack, run_season_scan
 from app.core.sonarr_client import SonarrClient
+from app.db.database import get_connection, init_db
 
 GB = 1024 ** 3
 NOT_UPGRADE = {"reason": "Not an upgrade for existing episode file(s). Existing quality: Bluray-1080p."}
@@ -139,6 +142,37 @@ class SearchSeasonTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ConnectionError, "took longer than 5 minutes"):
                 await SonarrClient("http://sonarr", "key").search_season(7, 1)
         self.assertEqual(request.call_count, 1)
+
+
+class RunSeasonScanTest(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_season_is_checked_again_in_the_next_scan(self):
+        stats = {"episodeFileCount": 2, "totalEpisodeCount": 2, "sizeOnDisk": 10 * GB}
+        client = SonarrClient("http://sonarr", "key")
+        client.get_custom_formats = AsyncMock(return_value=[])
+        client.get_series = AsyncMock(return_value=[
+            {"id": i, "title": f"Show {i}", "seasons": [{"seasonNumber": 1, "statistics": stats}]} for i in (1, 2)])
+        client.get_season_files = AsyncMock(return_value=[])
+        client.get_queue_items = AsyncMock(return_value=[])
+        client.search_season = AsyncMock(side_effect=[ConnectionError("too slow"), []])
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("app.db.database.DB_PATH", Path(folder) / "test.db"), \
+                patch("app.core.season_scanner.get_client", return_value=client):
+            init_db()
+            conn = get_connection()
+            conn.execute("INSERT INTO rules (id, current_operator, current_size, current_unit, target_operator, "
+                         "target_size, target_unit, quality_rule, trigger_logic, operation_delay_seconds) "
+                         "VALUES (2, '>', 3, 'GB', '<', 2, 'GB', 'any', 'manual', 0)")
+            conn.commit()
+            summary = await run_season_scan(batch_limit=5)
+            checked = json.loads(conn.execute("SELECT candidate_snapshot FROM run_state WHERE id = 2").fetchone()[0])
+            reasons = [r[0] for r in conn.execute(
+                "SELECT skip_reason FROM run_details WHERE category = 'quality_skipped'")]
+            conn.close()
+
+        self.assertNotIn("error", summary)
+        self.assertEqual(checked, ["2:1"])
+        self.assertEqual(reasons, ["❌ too slow"])
 
 
 class SeasonReplacementTest(unittest.IsolatedAsyncioTestCase):
