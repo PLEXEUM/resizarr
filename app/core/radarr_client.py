@@ -13,6 +13,10 @@ _quality_profiles_last_updated: Optional[datetime] = None
 CACHE_TTL_HOURS = 1
 
 
+class ReleaseNotCachedError(Exception):
+    """Radarr no longer has this release in its search cache."""
+
+
 class RadarrClient:
     def __init__(self, base_url: str, api_key: str):
         self.base_url = base_url.rstrip("/")
@@ -95,27 +99,6 @@ class RadarrClient:
         """Fetch a single movie by ID."""
         return await self._request("GET", f"movie/{movie_id}")
 
-    async def delete_movie_file_only(self, movie_id: int) -> dict:
-        """Delete only the movie file, keep the movie entry in Radarr."""
-        try:
-            movie = await self.get_movie(movie_id)
-            movie_file = movie.get("movieFile")
-
-            if not movie_file:
-                logger.info(f"No movie file found for movie {movie_id}")
-                return {"success": False, "message": "No file to delete"}
-
-            file_id = movie_file.get("id")
-            
-            # Use _request for consistency and retry logic
-            await self._request("DELETE", f"moviefile/{file_id}", timeout=120)
-            logger.info(f"Deleted movie file (ID: {file_id}) for movie {movie_id}")
-            return {"success": True, "message": f"Deleted file ID: {file_id}"}
-        
-        except Exception as e:
-            logger.error(f"Failed to delete movie file: {e}")
-            return {"success": False, "message": str(e)}
-
     async def get_quality_profiles(self, force_refresh: bool = False) -> list:
         """Fetch quality profiles with 1-hour cache."""
         global _quality_profiles_cache, _quality_profiles_last_updated
@@ -142,31 +125,62 @@ class RadarrClient:
             "movieIds": movie_ids
         })
 
-    async def download_release_by_guid(
-        self,
-        movie_id: int,
-        guid: str,
-        indexerId: int = 1,
-        download_url: str = None,
-        title: str = None,
-        publish_date: str = None
-    ) -> dict:
-        """Download a specific release by GUID using /release/push with all required fields."""
-        payload = {
-            "guid": guid,
-            "indexerId": indexerId,
-            "movieId": movie_id,
-            "title": title or f"Release {guid}",
-            "protocol": "torrent",
-            "publishDate": publish_date or datetime.utcnow().isoformat(),
-            "allowUpgrade": True
-        }
+    async def grab_release(self, guid: str, indexer_id: int) -> None:
+        """Grab a release from Radarr's latest search results, like the download button in interactive search.
 
-        if download_url:
-            payload["downloadUrl"] = download_url
+        Not retried, because a retry after a timeout could download the same release twice.
+        """
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.post(f"{self.base_url}/api/v3/release", headers=self.headers,
+                                         json={"guid": guid, "indexerId": indexer_id})
+        if response.status_code == 404:
+            raise ReleaseNotCachedError()
+        if response.is_error:
+            try:
+                message = response.json().get("message")
+            except Exception:
+                message = None
+            raise ConnectionError(message or f"HTTP {response.status_code}")
 
-        logger.debug(f"Push payload: {payload}")
-        return await self._request("POST", "release/push", json=payload)
+    async def get_grab_history(self, movie_id: int) -> list:
+        """Get the grabs Radarr has recorded for a movie."""
+        return await self._request("GET", "history/movie", params={"movieId": movie_id, "eventType": "grabbed"})
+
+    async def get_queue_items(self, movie_id: int) -> list:
+        """Get the active downloads for a movie."""
+        return await self._request("GET", "queue/details", params={"movieId": movie_id})
+
+    async def get_command_status(self, command_id: int) -> Optional[str]:
+        """Get the status of a Radarr command, or None if Radarr no longer knows it."""
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.get(f"{self.base_url}/api/v3/command/{command_id}", headers=self.headers)
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.json().get("status")
+
+    async def get_manual_import(self, download_id: str) -> list:
+        """List the files in a finished download, with the reasons Radarr would not import them."""
+        return await self._request("GET", "manualimport", timeout=120,
+                                   params={"downloadId": download_id, "filterExistingFiles": "false"})
+
+    async def manual_import(self, file: dict, movie_id: int, download_id: str) -> int:
+        """Import a file, replacing the movie's current one. Returns the command ID."""
+        command = await self._request("POST", "command", json={
+            "name": "ManualImport",
+            "importMode": "auto",
+            "files": [{
+                "path": file["path"],
+                "folderName": file.get("folderName"),
+                "movieId": movie_id,
+                "quality": file["quality"],
+                "languages": file["languages"],
+                "releaseGroup": file.get("releaseGroup"),
+                "indexerFlags": file.get("indexerFlags", 0),
+                "downloadId": download_id
+            }]
+        })
+        return command["id"]
 
     async def download_release_by_url(self, movie_id: int, download_url: str, title: str = None) -> dict:
         """Download a specific release by its download URL (fallback)."""

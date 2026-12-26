@@ -478,8 +478,9 @@ async def clear_dashboard():
     
     conn.execute("DELETE FROM run_history")
     conn.execute("DELETE FROM run_details")
-    conn.execute("DELETE FROM pending_replacements")
-    conn.execute("DELETE FROM completed_jobs")
+    # Keep queued replacements, the poller still has to import those downloads
+    conn.execute("DELETE FROM pending_replacements WHERE status != 'queued'")
+    conn.execute("DELETE FROM completed_jobs WHERE status != 'queued'")
     conn.execute("DELETE FROM run_state")
     
     # Re-insert default run_state with reset index
