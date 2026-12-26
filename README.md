@@ -15,6 +15,7 @@ Resizarr scans your Radarr library for movies that exceed your size rules, finds
 - **Pending Approvals UI** — Review, approve single or batch replacements with full details
 - **Manual + Auto mode** — Choose per-scan or set rules for hands-off operation
 - **Cancel button + real-time progress** — Stop a running scan anytime
+- **Download progress** — See how far each replacement is, how long it still takes, and which downloads are stuck. The numbers come from Radarr and Sonarr, so it works with any download client
 - **Logs viewer** — Auto-refresh, filter, download, and clear logs
 - **Clear buttons** — Quickly clear pending list or run history
 - **Docker-ready** — One-command deploy with persistent SQLite database

@@ -10,7 +10,7 @@
             </svg>
             <div>
                 <h2 class="card-header-title">Completed Jobs</h2>
-                <p class="card-header-subtitle">History of movies that were replaced, queued, or rejected</p>
+                <p class="card-header-subtitle">Everything that was replaced, queued, or rejected</p>
             </div>
             <div class="ml-auto flex gap-2">
                 <button onclick="updateMissingDetails()"
@@ -31,7 +31,7 @@
                 <thead>
                     <tr>
                         <th>Date</th>
-                        <th>Movie</th>
+                        <th>Title</th>
                         <th>From → To</th>
                         <th>Indexer</th>
                         <th>Peers</th>
@@ -112,9 +112,11 @@
                     </td>
                     <td>
                         <span class="badge ${getStatusClass(r.status)}">${r.status}</span>
+                        ${downloadPlaceholder(r)}
                     </td>
                 </tr>
             `).join('');
+            refreshDownloads(() => loadCompleted(currentPage));
 
             // Pagination
             const pagination = document.getElementById('pagination');

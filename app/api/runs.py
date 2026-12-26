@@ -102,13 +102,13 @@ async def get_status():
         SELECT COUNT(*) FROM pending_replacements WHERE status = 'pending'
     """).fetchone()[0]
 
-    # Get approved count from current run only
+    # Get approved count: this run, plus everything that is still downloading
     approved_count = 0
     if last_run:
         run_id = last_run["id"]
         approved_count = conn.execute("""
             SELECT COUNT(*) FROM completed_jobs 
-            WHERE run_id = ? AND status IN ('queued', 'completed')
+            WHERE status = 'queued' OR (run_id = ? AND status = 'completed')
         """, (run_id,)).fetchone()[0]
 
     # Get run history (last 10)
@@ -243,7 +243,7 @@ async def get_run_details(category: str, run_started: str = None):
     Categories:
     - processed: All movies scanned in the run (with status: Pending/Approved/Skipped)
     - pending: Awaiting user approval
-    - approved: Approved in this run (queued/completed)
+    - approved: Completed in this run, or still downloading from any run
     - skipped: Quality Skipped + No Releases + Failed (unified)
     """
     from app.db.database import get_connection
@@ -352,17 +352,18 @@ async def get_run_details(category: str, run_started: str = None):
         """).fetchall()
         movies = [dict(row) for row in rows]
     
-    # APPROVED: Get from completed_jobs for this run only
+    # APPROVED: Get from completed_jobs for this run, plus everything that is still downloading
     elif category == 'approved':
         rows = conn.execute("""
             SELECT cj.movie_title as title, cj.movie_year as year,
                    cj.current_size_gb, cj.current_quality,
                    cj.found_size_gb, cj.found_quality,
                    cj.status, cj.completed_at as created_at,
-                   cj.indexer, cj.seeders, cj.tmdb_rating
+                   cj.indexer, cj.seeders, cj.tmdb_rating,
+                   cj.app, cj.movie_id, cj.season_number
             FROM completed_jobs cj
-            WHERE cj.run_id = ? AND cj.status IN ('queued', 'completed')
-            ORDER BY cj.completed_at DESC
+            WHERE cj.status = 'queued' OR (cj.run_id = ? AND cj.status = 'completed')
+            ORDER BY cj.status = 'queued' DESC, cj.completed_at DESC
             LIMIT 100
         """, (run_id,)).fetchall()
         movies = [dict(row) for row in rows]

@@ -148,9 +148,9 @@ class RadarrClient:
         """Get the grabs Radarr has recorded for a movie."""
         return await self._request("GET", "history/movie", params={"movieId": movie_id, "eventType": "grabbed"})
 
-    async def get_queue_items(self, movie_id: int) -> list:
-        """Get the active downloads for a movie."""
-        return await self._request("GET", "queue/details", params={"movieId": movie_id})
+    async def get_queue_items(self, movie_id: Optional[int] = None) -> list:
+        """Get the active downloads for a movie, or for all movies."""
+        return await self._request("GET", "queue/details", params={"movieId": movie_id} if movie_id else {})
 
     async def get_command_status(self, command_id: int) -> Optional[str]:
         """Get the status of a Radarr command, or None if Radarr no longer knows it."""

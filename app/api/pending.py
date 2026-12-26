@@ -4,6 +4,7 @@ from typing import Optional
 
 from app.db.database import get_connection
 from app.core.clients import get_client
+from app.core.downloads import get_active_downloads
 from app.core.replacer import ReplacementError, start_replacement
 from app.core.season_replacer import start_season_replacement
 from app.utils.logger import get_logger
@@ -258,6 +259,16 @@ async def delete_pending(record_id: int):
 
     logger.info(f"Deleted pending replacement: '{record['movie_title']}'")
     return {"success": True, "message": f"Deleted: {record['movie_title']}"}
+
+
+@router.get("/downloads")
+async def get_downloads():
+    """Get the download progress of all queued replacements."""
+    conn = get_connection()
+    try:
+        return await get_active_downloads(conn)
+    finally:
+        conn.close()
 
 
 # ========== COMPLETED JOBS ENDPOINTS ==========

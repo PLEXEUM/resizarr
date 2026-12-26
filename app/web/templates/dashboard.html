@@ -299,7 +299,7 @@
         const titles = {
             'processed': { title: 'Processed', subtitle: 'Everything scanned in the last run' },
             'pending': { title: 'Pending Approvals', subtitle: 'Replacements awaiting your decision' },
-            'approved': { title: 'Approved Replacements', subtitle: 'Queued or completed' },
+            'approved': { title: 'Approved Replacements', subtitle: 'Completed in the last run, and everything still downloading' },
             'skipped': { title: 'Skipped Items', subtitle: 'Did not meet criteria' }
         };
     
@@ -335,11 +335,15 @@
         
             if (data.movies && data.movies.length > 0) {
                 renderCategoryTable(container, data.movies, category);
+                refreshDownloads(() => {
+                    if (currentCategory === 'approved') loadCategory('approved');
+                    loadTotalSpaceSaved();
+                });
             } else {
                 const emptyMessages = {
                     'processed': 'Nothing processed yet.',
                     'pending': 'No pending approvals.',
-                    'approved': 'No approved replacements for this run.',
+                    'approved': 'No approved replacements for this run, and nothing is downloading.',
                     'skipped': 'No skipped items found.'
                 };
                 container.innerHTML = `<div class="text-center py-8" style="color: var(--text-secondary)">${emptyMessages[category] || 'No items found.'}</div>`;
@@ -464,7 +468,7 @@
                     <td style="color: var(--text-secondary)">${movie.found_quality || 'N/A'}</td>
                     <td class="text-xs" style="color: var(--text-secondary)">${movie.indexer || 'N/A'}</td>
                     <td><span class="peer-count">▼</span> ${movie.seeders || 0}</td>
-                    <td><span class="badge ${getStatusBadgeClass(movie.status)}">${movie.status || 'queued'}</span></td>
+                    <td><span class="badge ${getStatusBadgeClass(movie.status)}">${movie.status || 'queued'}</span>${downloadPlaceholder(movie)}</td>
                 `;
             } else if (category === 'skipped') {
                 const tmdbRating = movie.tmdb_rating ? `<div class="flex items-center gap-1"><span class="star">★</span><span>${movie.tmdb_rating.toFixed(1)}</span></div>` : 'N/A';

@@ -48,9 +48,9 @@ class SonarrClient(RadarrClient):
         return await self._request("GET", "history/series", params={
             "seriesId": series_id, "seasonNumber": season_number, "eventType": "grabbed"})
 
-    async def get_queue_items(self, series_id: int) -> list:
-        """Get the active downloads for a series, one item per episode."""
-        return await self._request("GET", "queue/details", params={"seriesId": series_id})
+    async def get_queue_items(self, series_id: Optional[int] = None) -> list:
+        """Get the active downloads for a series or for all series, one item per episode."""
+        return await self._request("GET", "queue/details", params={"seriesId": series_id} if series_id else {})
 
     async def manual_import(self, files: list, series_id: int, download_id: str) -> int:
         """Import episode files, replacing the current ones. Returns the command ID."""
