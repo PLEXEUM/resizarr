@@ -192,6 +192,12 @@
             font-weight: 500;
         }
         
+        .download { min-width: 170px; margin-top: 0.4rem; font-size: 0.75rem; color: var(--text-secondary); }
+        .download-track { height: 6px; border-radius: 3px; overflow: hidden; background: var(--border-color); margin-bottom: 0.25rem; }
+        .download-bar { height: 100%; background: var(--accent); transition: width 0.3s; }
+        .download-importing .download-bar { background: var(--success); }
+        .download-problem .download-bar { background: var(--danger); }
+        .download-problem .download-text { color: var(--danger); }
         .badge-pending { background: var(--info-bg); color: var(--info); }
         .badge-approved { background: var(--purple-bg); color: var(--purple); }
         .badge-queued { background: var(--warning-bg); color: var(--warning); }
@@ -355,6 +361,79 @@
         function showErrorBanner(message) {
             document.getElementById('error-banner-text').textContent = message;
             document.getElementById('error-banner').classList.remove('hidden');
+        }
+
+        // ===== Download progress =====
+        // Pages add downloadPlaceholder(item) to a table row, and call refreshDownloads(reload) after drawing it.
+        const DOWNLOAD_REFRESH_MS = 30000;
+        let downloadTimer = null;
+        let seenDownloads = new Set();
+
+        const downloadKey = d => `${d.app}:${d.movie_id}:${d.season_number ?? ''}`;
+
+        function downloadPlaceholder(item) {
+            return item.status === 'queued' ? `<div class="download" data-download="${downloadKey(item)}"></div>` : '';
+        }
+
+        function formatTimeLeft(seconds) {
+            if (seconds >= 86400) return `${Math.floor(seconds / 86400)}d ${Math.floor(seconds % 86400 / 3600)}h left`;
+            if (seconds >= 3600) return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m left`;
+            return seconds >= 60 ? `${Math.floor(seconds / 60)}m left` : 'less than a minute left';
+        }
+
+        function drawDownload(el, d) {
+            el.className = `download download-${d.state}`;
+            const parts = [];
+            if (d.percent !== null && d.size_gb) parts.push(`${d.percent}% of ${d.size_gb.toFixed(2)} GB`);
+            if (d.seconds_left !== null) parts.push(formatTimeLeft(d.seconds_left));
+            if (d.message) parts.push(d.message);
+            const track = document.createElement('div');
+            track.className = 'download-track';
+            track.setAttribute('role', 'progressbar');
+            track.setAttribute('aria-label', `Download of ${d.title}`);
+            track.setAttribute('aria-valuenow', d.percent ?? 0);
+            const bar = document.createElement('div');
+            bar.className = 'download-bar';
+            bar.style.width = `${d.percent ?? 0}%`;
+            track.appendChild(bar);
+            const text = document.createElement('div');
+            text.className = 'download-text';
+            text.textContent = (d.state === 'problem' ? '⚠ ' : '') + parts.join(' · ');
+            el.replaceChildren(track, text);
+        }
+
+        // reload() is called when a download has finished or failed, so the page can show its new status
+        async function refreshDownloads(reload) {
+            clearTimeout(downloadTimer);
+            const elements = document.querySelectorAll('[data-download]');
+            if (!elements.length) return;
+            if (!document.hidden) {
+                try {
+                    const data = await (await fetch('/api/downloads')).json();
+                    const current = new Map(data.downloads.map(d => [downloadKey(d), d]));
+                    let finished = false;
+                    elements.forEach(el => {
+                        const key = el.dataset.download;
+                        const error = data.errors[key.split(':')[0]];
+                        if (current.has(key)) {
+                            seenDownloads.add(key);
+                            drawDownload(el, current.get(key));
+                        } else if (error) {
+                            el.textContent = error;
+                        } else if (seenDownloads.delete(key)) {
+                            finished = true;
+                        }
+                    });
+                    if (finished) {
+                        reload();
+                        return;
+                    }
+                } catch (e) {
+                    console.error('Failed to load download progress:', e);
+                }
+            }
+            clearTimeout(downloadTimer);
+            downloadTimer = setTimeout(() => refreshDownloads(reload), DOWNLOAD_REFRESH_MS);
         }
 
         // Browser notifications

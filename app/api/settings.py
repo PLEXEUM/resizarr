@@ -6,6 +6,7 @@ from app.utils.validators import validate_cron, validate_batch_size
 from app.utils.logger import get_logger, setup_logger
 from app.core.scheduler import update_schedule
 from app.core.radarr_client import RadarrClient
+from app.core.sonarr_client import SonarrClient
 
 router = APIRouter()
 logger = get_logger()
@@ -96,6 +97,11 @@ async def save_settings(data: SettingsInput):
 
 # ========== RADARR CONFIGURATION ENDPOINTS (moved from config.py) ==========
 
+class SonarrConfigInput(BaseModel):
+    sonarr_url: str
+    sonarr_api_key: str
+
+
 @router.get("/config")
 async def get_config():
     """Get current Radarr configuration."""
@@ -111,7 +117,10 @@ async def get_config():
         "radarr_url": config["radarr_url"],
         "radarr_api_key": "[REDACTED]" if config["radarr_api_key"] else None,
         "quality_profile_id": config["quality_profile_id"],
-        "quality_profile_name": config["quality_profile_name"]
+        "quality_profile_name": config["quality_profile_name"],
+        "sonarr_configured": bool(config["sonarr_url"]),
+        "sonarr_url": config["sonarr_url"],
+        "sonarr_api_key": "[REDACTED]" if config["sonarr_api_key"] else None
     }
 
 
@@ -171,6 +180,40 @@ async def test_connection(data: RadarrConfigInput):
     if not success:
         raise HTTPException(status_code=400, detail=message)
 
+    return {"success": True, "message": message}
+
+
+@router.post("/config/sonarr")
+async def save_sonarr_config(data: SonarrConfigInput):
+    """Save Sonarr connection settings."""
+    if not data.sonarr_url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="URL must start with http:// or https://")
+
+    conn = get_connection()
+    conn.execute("UPDATE config SET sonarr_url = ?, sonarr_api_key = ? WHERE id = 1",
+                 (data.sonarr_url.rstrip("/"), data.sonarr_api_key))
+    conn.commit()
+    conn.close()
+    logger.info(f"Sonarr config saved for URL: {data.sonarr_url}")
+    return {"success": True, "message": "Configuration saved"}
+
+
+@router.post("/config/sonarr/test")
+async def test_sonarr_connection(data: SonarrConfigInput):
+    """Test connection to Sonarr. Uses the saved API key if none is given."""
+    api_key = data.sonarr_api_key
+    if not api_key or api_key == "[REDACTED]":
+        conn = get_connection()
+        config = conn.execute("SELECT * FROM config WHERE id = 1").fetchone()
+        conn.close()
+        if not config or not config["sonarr_api_key"] or config["sonarr_url"] != data.sonarr_url.rstrip("/"):
+            raise HTTPException(status_code=400, detail="Enter the Sonarr API key")
+        api_key = config["sonarr_api_key"]
+
+    client = SonarrClient(data.sonarr_url, api_key)
+    success, message = await client.test_connection(data.sonarr_url, api_key)
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
     return {"success": True, "message": message}
 
 

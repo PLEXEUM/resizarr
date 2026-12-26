@@ -65,13 +65,26 @@ input[type="range"]::-webkit-slider-thumb {
         <div>
             <h1 class="text-2xl font-bold">Replacement Rules</h1>
             <p class="text-sm mt-1" style="color: var(--text-secondary)">
-                Define when and how movies should be replaced
+                Define when and how movies and seasons should be replaced
             </p>
         </div>
         <button onclick="resetToDefaults()" class="btn-raise px-4 py-2 rounded-lg text-sm border"
             style="border-color: var(--border-color); color: var(--text-secondary);">
             Reset to Defaults
         </button>
+    </div>
+
+    <div class="mb-6">
+        <label for="rules-app" class="block text-xs font-semibold uppercase tracking-wide mb-2" style="color: var(--text-secondary);">
+            Rules for
+        </label>
+        <select id="rules-app" class="w-full px-3 py-2 rounded-lg text-sm border">
+            <option value="radarr">Movies (Radarr)</option>
+            <option value="sonarr">Seasons (Sonarr)</option>
+        </select>
+        <p id="sonarr-hint" class="hidden text-xs mt-2" style="color: var(--text-secondary);">
+            All sizes are per episode. Only complete seasons are scanned, and they are replaced with season packs. Anime series are skipped.
+        </p>
     </div>
 
     <!-- Card starts here (only for content) -->
@@ -402,6 +415,8 @@ function toggleSection(sectionId) {
 }
 
 // ========== LOAD QUALITY TYPES ==========
+const rulesApp = () => document.getElementById('rules-app').value;
+
 async function loadQualityTypes() {
     const select = document.getElementById('min-quality-threshold');
     if (!select) return;
@@ -414,7 +429,7 @@ async function loadQualityTypes() {
     select.innerHTML = '<option value="">Loading...</option>';
     
     try {
-        const res = await fetch('/api/quality-types');
+        const res = await fetch(`/api/quality-types?app=${rulesApp()}`);
         const data = await res.json();
         qualityTypesCache = data.quality_types;
         populateQualityDropdown(select, qualityTypesCache);
@@ -489,9 +504,12 @@ function getQualityScore(quality) {
 // ========== LOAD RULES FROM SERVER ==========
 async function loadRules() {
     try {
-        const res = await fetch('/api/rules');
+        const res = await fetch(`/api/rules?app=${rulesApp()}`);
         const data = await res.json();
-        if (!data.configured) return;
+        if (!data.configured) {
+            applyDefaults();
+            return;
+        }
 
         const fields = ['current-operator', 'current-size', 'current-unit', 
                        'target-operator', 'target-size', 'target-unit',
@@ -499,8 +517,8 @@ async function loadRules() {
         
         fields.forEach(field => {
             const el = document.getElementById(field);
-            if (el && data[field.replace('-', '_')] !== undefined) {
-                el.value = data[field.replace('-', '_')];
+            if (el && data[field.replaceAll('-', '_')] !== undefined) {
+                el.value = data[field.replaceAll('-', '_')];
             }
         });
         
@@ -583,7 +601,7 @@ async function saveRules() {
     };
 
     try {
-        const res = await fetch('/api/rules', {
+        const res = await fetch(`/api/rules?app=${rulesApp()}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
@@ -606,11 +624,20 @@ async function saveRules() {
 // ========== RESET TO DEFAULTS ==========
 function resetToDefaults() {
     if (confirm('Reset all rules to default values?')) {
+        applyDefaults();
+        showToast('Reset to defaults', 'success');
+    }
+}
+
+function applyDefaults() {
         const defaults = {
             'current-operator': '>',
-            'current-size': '4',
+            'current-size': rulesApp() === 'sonarr' ? '3' : '4',
+            'current-unit': 'GB',
             'target-operator': '<',
-            'target-size': '2',
+            'target-size': rulesApp() === 'sonarr' ? '1.5' : '2',
+            'target-unit': 'GB',
+            'min-quality-threshold': '',
             'min-size': '100',
             'min-size-unit': 'MB',
             'excluded-extensions': '',
@@ -636,9 +663,6 @@ function resetToDefaults() {
         
         const triggerRadio = document.querySelector('input[name="trigger-logic"][value="manual"]');
         if (triggerRadio) triggerRadio.checked = true;
-        
-        showToast('Reset to defaults', 'success');
-    }
 }
 
 // ========== RANGE SLIDER LIVE UPDATES ==========
@@ -675,8 +699,15 @@ document.addEventListener('DOMContentLoaded', () => {
     });
  
     setupRangeSliders();
-    loadRules();
-    loadQualityTypes();
+    const appSelect = document.getElementById('rules-app');
+    const showApp = () => {
+        document.getElementById('sonarr-hint').classList.toggle('hidden', rulesApp() !== 'sonarr');
+        qualityTypesCache = null;
+        loadRules().then(loadQualityTypes);
+    };
+    appSelect.value = new URLSearchParams(location.search).get('app') === 'sonarr' ? 'sonarr' : 'radarr';
+    appSelect.addEventListener('change', showApp);
+    showApp();
 });
 </script>
 {% endblock %}

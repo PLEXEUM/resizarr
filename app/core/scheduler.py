@@ -36,12 +36,16 @@ async def execute_run(dry_run: bool = False):
 
     try:
         # Import here to avoid circular imports
+        from app.core.clients import RULES_ID, is_configured
         from app.core.scanner import run_resizarr
+        from app.core.season_scanner import run_season_scan
 
         conn = get_connection()
         settings = conn.execute(
             "SELECT * FROM settings WHERE id = 1"
         ).fetchone()
+        config = conn.execute("SELECT * FROM config WHERE id = 1").fetchone()
+        rule_ids = {row["id"] for row in conn.execute("SELECT id FROM rules")}
         conn.close()
 
         batch_limit = settings["batch_size"] if settings else 10
@@ -51,12 +55,14 @@ async def execute_run(dry_run: bool = False):
             f"(batch_limit={batch_limit}, dry_run={dry_run})"
         )
 
-        summary = await asyncio.wait_for(
-            run_resizarr(dry_run=dry_run, batch_limit=batch_limit),
-            timeout=RUN_TIMEOUT_SECONDS
-        )
-
-        logger.info(f"Scheduled run completed: {summary}")
+        for app, scan in (("radarr", run_resizarr), ("sonarr", run_season_scan)):
+            if not is_configured(config, app) or RULES_ID[app] not in rule_ids:
+                continue
+            summary = await asyncio.wait_for(
+                scan(dry_run=dry_run, batch_limit=batch_limit),
+                timeout=RUN_TIMEOUT_SECONDS
+            )
+            logger.info(f"Scheduled {app.title()} run completed: {summary}")
 
     except asyncio.TimeoutError:
         logger.error("Run timed out after 2 hours, aborting")

@@ -1,7 +1,8 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from typing import Optional
+from typing import Literal, Optional
 import json
+from app.core.clients import RULES_ID, get_client
 from app.db.database import get_connection
 from app.utils.validators import validate_size_value
 from app.utils.logger import get_logger
@@ -31,10 +32,10 @@ class RulesInput(BaseModel):
 
 
 @router.get("/rules")
-async def get_rules():
-    """Get current replacement rules."""
+async def get_rules(app: Literal["radarr", "sonarr"] = "radarr"):
+    """Get current replacement rules. For Sonarr, all sizes are per episode."""
     conn = get_connection()
-    rules = conn.execute("SELECT * FROM rules WHERE id = 1").fetchone()
+    rules = conn.execute("SELECT * FROM rules WHERE id = ?", (RULES_ID[app],)).fetchone()
     conn.close()
 
     if not rules:
@@ -62,21 +63,21 @@ async def get_rules():
 
 
 @router.get("/quality-types")
-async def get_quality_types():
+async def get_quality_types(app: Literal["radarr", "sonarr"] = "radarr"):
     """Get unique quality types from existing movie files, ordered by quality (best to worst)."""
-    from app.core.radarr_client import RadarrClient
     from app.utils.quality_ranking import get_quality_score
     
     conn = get_connection()
     config = conn.execute("SELECT * FROM config WHERE id = 1").fetchone()
     conn.close()
     
-    if not config or not config["radarr_url"] or not config["radarr_api_key"]:
+    client = get_client(config, app)
+    if not client:
         return {"quality_types": []}
     
     try:
-        client = RadarrClient(config["radarr_url"], config["radarr_api_key"])
-        movies = await client.get_movies()
+        # Sonarr has no single call for all episode files, so only offer the common qualities
+        movies = await client.get_movies() if app == "radarr" else []
         
         quality_types = set()
         for movie in movies:
@@ -112,7 +113,7 @@ async def get_quality_types():
         return {"quality_types": []}
 
 @router.post("/rules")
-async def save_rules(data: RulesInput):
+async def save_rules(data: RulesInput, app: Literal["radarr", "sonarr"] = "radarr"):
     """Save replacement rules."""
     # Validate operators
     if data.current_operator not in (">", "<"):
@@ -152,7 +153,7 @@ async def save_rules(data: RulesInput):
 
     conn = get_connection()
     try:
-        existing = conn.execute("SELECT id FROM rules WHERE id = 1").fetchone()
+        existing = conn.execute("SELECT id FROM rules WHERE id = ?", (RULES_ID[app],)).fetchone()
         
         if existing:
             conn.execute("""
@@ -173,7 +174,7 @@ async def save_rules(data: RulesInput):
                     language = ?,
                     operation_delay_seconds = ?,
                     folder_pattern = ?
-                WHERE id = 1
+                WHERE id = ?
             """, (
                 data.current_operator, data.current_size, data.current_unit,
                 data.target_operator, data.target_size, data.target_unit,
@@ -181,7 +182,7 @@ async def save_rules(data: RulesInput):
                 json.dumps(data.excluded_extensions),
                 data.quality_rule, data.min_quality_threshold,  # Changed
                 data.trigger_logic, data.min_peers, data.language,
-                data.operation_delay_seconds, data.folder_pattern
+                data.operation_delay_seconds, data.folder_pattern, RULES_ID[app]
             ))
         else:
             conn.execute("""
@@ -191,8 +192,9 @@ async def save_rules(data: RulesInput):
                  min_size, min_size_unit, excluded_extensions,
                  quality_rule, min_quality_threshold, trigger_logic,
                  min_peers, language, operation_delay_seconds, folder_pattern)
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
+                RULES_ID[app],
                 data.current_operator, data.current_size, data.current_unit,
                 data.target_operator, data.target_size, data.target_unit,
                 data.min_size, data.min_size_unit,

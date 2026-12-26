@@ -111,7 +111,7 @@ async def root(request: Request):
     config_row = conn.execute("SELECT * FROM config WHERE id = 1").fetchone()
     conn.close()
 
-    if not config_row or not config_row["radarr_url"]:
+    if not config_row or not (config_row["radarr_url"] or config_row["sonarr_url"]):
         return RedirectResponse(url="/setup")
 
     return templates.TemplateResponse("dashboard.html", {"request": request})

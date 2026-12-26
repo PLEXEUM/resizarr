@@ -1,21 +1,24 @@
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
+from app.core.clients import RULES_ID, is_configured
 from app.db.database import get_connection
 from app.core.scheduler import execute_run, is_running, get_next_run_time, set_running
 from app.utils.logger import get_logger
 import io
 from datetime import datetime
+from typing import Literal
 
 router = APIRouter()
 logger = get_logger()
 
 
 @router.post("/run")
-async def trigger_run(dry_run: bool = False):
-    """Manually trigger a scanner run."""
+async def trigger_run(dry_run: bool = False, app: Literal["radarr", "sonarr"] = "radarr"):
+    """Manually trigger a scanner run for Radarr or Sonarr."""
     import asyncio
     import uuid
     from app.core.scanner import run_resizarr
+    from app.core.season_scanner import run_season_scan
     
     if is_running():
         raise HTTPException(
@@ -23,9 +26,17 @@ async def trigger_run(dry_run: bool = False):
             detail="A run is already in progress"
         )
     
+    conn = get_connection()
+    configured = is_configured(conn.execute("SELECT * FROM config WHERE id = 1").fetchone(), app)
+    has_rules = conn.execute("SELECT 1 FROM rules WHERE id = ?", (RULES_ID[app],)).fetchone()
+    conn.close()
+    if not configured or not has_rules:
+        missing = "connection" if not configured else "rules"
+        raise HTTPException(status_code=400, detail=f"Set up the {app.title()} {missing} first")
+
     # NOTE: run_history is now preserved so each run gets a unique run_id
     # The dashboard uses run_id to filter completed_jobs for the current run only
-    logger.info(f"Manual run triggered (dry_run={dry_run})")
+    logger.info(f"Manual {app.title()} run triggered (dry_run={dry_run})")
     
     # Generate unique run ID for cancellation
     run_id = str(uuid.uuid4())
@@ -56,7 +67,8 @@ async def trigger_run(dry_run: bool = False):
             batch_limit = settings["batch_size"] if settings else 10
             conn.close()
         
-            await run_resizarr(dry_run=dry_run, batch_limit=batch_limit, progress_callback=progress_callback, run_id=run_id)
+            scan = run_season_scan if app == "sonarr" else run_resizarr
+            await scan(dry_run=dry_run, batch_limit=batch_limit, progress_callback=progress_callback, run_id=run_id)
         finally:
             set_running(False)
             from app.api.runs import get_progress
@@ -90,13 +102,13 @@ async def get_status():
         SELECT COUNT(*) FROM pending_replacements WHERE status = 'pending'
     """).fetchone()[0]
 
-    # Get approved count from current run only
+    # Get approved count: this run, plus everything that is still downloading
     approved_count = 0
     if last_run:
         run_id = last_run["id"]
         approved_count = conn.execute("""
             SELECT COUNT(*) FROM completed_jobs 
-            WHERE run_id = ? AND status IN ('queued', 'completed')
+            WHERE status = 'queued' OR (run_id = ? AND status = 'completed')
         """, (run_id,)).fetchone()[0]
 
     # Get run history (last 10)
@@ -231,7 +243,7 @@ async def get_run_details(category: str, run_started: str = None):
     Categories:
     - processed: All movies scanned in the run (with status: Pending/Approved/Skipped)
     - pending: Awaiting user approval
-    - approved: Approved in this run (queued/completed)
+    - approved: Completed in this run, or still downloading from any run
     - skipped: Quality Skipped + No Releases + Failed (unified)
     """
     from app.db.database import get_connection
@@ -332,7 +344,7 @@ async def get_run_details(category: str, run_started: str = None):
             SELECT id, movie_title as title, movie_year as year,
                    current_size_gb, current_quality,
                    found_size_gb, found_quality,
-                   indexer, seeders, created_at, tmdb_rating
+                   indexer, seeders, created_at, tmdb_rating, release_title, app, error_message
             FROM pending_replacements 
             WHERE status = 'pending'
             ORDER BY created_at DESC
@@ -340,17 +352,18 @@ async def get_run_details(category: str, run_started: str = None):
         """).fetchall()
         movies = [dict(row) for row in rows]
     
-    # APPROVED: Get from completed_jobs for this run only
+    # APPROVED: Get from completed_jobs for this run, plus everything that is still downloading
     elif category == 'approved':
         rows = conn.execute("""
             SELECT cj.movie_title as title, cj.movie_year as year,
                    cj.current_size_gb, cj.current_quality,
                    cj.found_size_gb, cj.found_quality,
                    cj.status, cj.completed_at as created_at,
-                   cj.indexer, cj.seeders, cj.tmdb_rating
+                   cj.indexer, cj.seeders, cj.tmdb_rating,
+                   cj.app, cj.movie_id, cj.season_number
             FROM completed_jobs cj
-            WHERE cj.run_id = ? AND cj.status IN ('queued', 'completed')
-            ORDER BY cj.completed_at DESC
+            WHERE cj.status = 'queued' OR (cj.run_id = ? AND cj.status = 'completed')
+            ORDER BY cj.status = 'queued' DESC, cj.completed_at DESC
             LIMIT 100
         """, (run_id,)).fetchall()
         movies = [dict(row) for row in rows]
@@ -478,8 +491,9 @@ async def clear_dashboard():
     
     conn.execute("DELETE FROM run_history")
     conn.execute("DELETE FROM run_details")
-    conn.execute("DELETE FROM pending_replacements")
-    conn.execute("DELETE FROM completed_jobs")
+    # Keep queued replacements, the poller still has to import those downloads
+    conn.execute("DELETE FROM pending_replacements WHERE status != 'queued'")
+    conn.execute("DELETE FROM completed_jobs WHERE status != 'queued'")
     conn.execute("DELETE FROM run_state")
     
     # Re-insert default run_state with reset index

@@ -1,19 +1,21 @@
 # Resizarr
 
-**Automatically replace oversized movie files with smaller releases in Radarr — no quality compromises, full automation.**
+**Automatically replace oversized movies in Radarr and seasons in Sonarr with smaller releases — no quality compromises, full automation.**
 
-Resizarr scans your Radarr library for movies that exceed your size rules, finds smaller compatible releases, and lets you (or auto-approves) delete the old file and grab the smaller one — all with one click or fully automated.
+Resizarr scans your Radarr library for movies that exceed your size rules, finds smaller compatible releases, and lets you (or auto-approves) grab the smaller one and replace the old file — all with one click or fully automated.
 
 ---
 
 ## ✨ Features
 
 - **Smart size-based scanning** — Finds any smaller release that saves space
+- **Sonarr support** — Replaces large seasons with smaller season packs, with their own rules
 - **Universal tracker support** — Works with PixelHD, Beyond-HD, Aither, HDBits, and any tracker using numeric torrent IDs
-- **Automatic file deletion** — Old movie file is deleted *before* the new smaller one is grabbed (bypasses Radarr's "existing file meets cutoff" error)
+- **Safe replacement** — The old movie file stays in place until the smaller one has finished downloading. If the download fails, you still have your movie
 - **Pending Approvals UI** — Review, approve single or batch replacements with full details
 - **Manual + Auto mode** — Choose per-scan or set rules for hands-off operation
 - **Cancel button + real-time progress** — Stop a running scan anytime
+- **Download progress** — See how far each replacement is, how long it still takes, and which downloads are stuck. The numbers come from Radarr and Sonarr, so it works with any download client
 - **Logs viewer** — Auto-refresh, filter, download, and clear logs
 - **Clear buttons** — Quickly clear pending list or run history
 - **Docker-ready** — One-command deploy with persistent SQLite database
@@ -31,9 +33,24 @@ Resizarr scans your Radarr library for movies that exceed your size rules, finds
 5. Matching candidates are saved to the **Pending Approvals** table
 6. You review and click **Approve** (or enable auto-approve)
 7. Resizarr:
-   - Deletes the old oversized file
-   - Pushes the exact smaller release to Radarr using the correct GUID/download URL
-8. Radarr downloads the smaller version and your library is updated
+   - Asks Radarr to download that exact release, while the old file stays in place
+   - Waits for the download to finish
+   - Tells Radarr to import it, even if it is a lower quality. Radarr then removes the old file (to its recycle bin, if you set one up)
+8. If the download fails or is removed, the old file is kept and the replacement is marked as failed
+
+Downloads need free space next to your existing library until they are imported.
+
+### Seasons (Sonarr)
+
+Sonarr is optional. Add it under **Settings**, then choose **Seasons (Sonarr)** on the Rules page to set its rules.
+
+- Sizes are **per episode**, so one rule works for short and long seasons.
+- Only complete seasons are scanned. Specials, seasons with missing episodes and seasons that are still airing are skipped.
+- Series with the type **Anime** in Sonarr are skipped, because Sonarr searches those episode by episode, which can take 20 minutes per season.
+- A season is replaced with one season pack for exactly that season. Single episodes and multi-season packs are not used.
+- As with movies, the current episodes stay in place until the pack has been downloaded. Episodes that are missing from the pack, or not smaller, are kept.
+
+---
 
 **Supported Trackers**: PixelHD, Beyond-HD, Aither, HDBits, and any tracker with a numeric torrent ID in the URL.
 
@@ -67,7 +84,7 @@ docker-compose up -d
 ### First-time Setup
 
 1. Go to the **Config** section in the dashboard
-2. Enter your Radarr URL and API key
+2. Enter your Radarr and/or Sonarr URL and API key
 3. Set your size rules (target threshold, operator, excluded extensions, etc.)
 4. All settings are saved automatically in SQLite
 
