@@ -8,6 +8,7 @@
 If the grab, the download or the import check fails, the original file is still there.
 """
 import asyncio
+import re
 from typing import Optional
 
 from app.core.radarr_client import ReleaseNotCachedError
@@ -66,7 +67,9 @@ async def start_replacement(client, record: dict) -> dict:
             await client.grab_release(record["release_guid"], record["indexer_id"])
         except ReleaseNotCachedError:
             # Radarr only remembers search results for 30 minutes, so search again
-            release = find_release(await client.search_for_releases(movie_id), record.get("release_guid"),
+            releases = [r for r in await client.search_for_releases(movie_id)
+                        if r.get("mappedMovieId", movie_id) == movie_id]
+            release = find_release(releases, record.get("release_guid"),
                                    record.get("indexer_id"), title, record.get("indexer"))
             if not release:
                 raise ReplacementError("This release is no longer available. Run a new scan.")
@@ -150,10 +153,16 @@ def _find_queue_item(items: list, record: dict) -> Optional[dict]:
     for item in items:
         if download_id and (item.get("downloadId") or "").lower() == download_id:
             return item
-    if not download_id:
+    if not download_id and items:
+        # Queued by an older version. The torrent name can differ from the release title in punctuation or extension.
+        def plain(title):
+            return re.sub(r"[^a-z0-9]", "", (title or "").lower())
+        wanted = plain(record.get("release_title"))
         for item in items:
-            if item.get("title") == record.get("release_title"):
+            if wanted and plain(item.get("title")).startswith(wanted):
                 return item
+        if len({item.get("downloadId") for item in items}) == 1:
+            return items[0]
     return None
 
 

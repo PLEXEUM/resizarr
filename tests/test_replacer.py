@@ -78,6 +78,12 @@ class StartReplacementTest(unittest.IsolatedAsyncioTestCase):
             await start_replacement(client, record())
         self.assertEqual(client.grabs, [])
 
+    async def test_does_not_grab_release_of_another_movie(self):
+        client = FakeRadarr(grab_errors=[ReleaseNotCachedError()], releases=[{**RELEASE, "mappedMovieId": 2}])
+        with self.assertRaises(ReplacementError):
+            await start_replacement(client, record())
+        self.assertEqual(client.grabs, [])
+
     async def test_fails_when_radarr_refuses(self):
         with self.assertRaisesRegex(ReplacementError, "indexer failed"):
             await start_replacement(FakeRadarr(grab_errors=[ConnectionError("indexer failed")]), record())
@@ -131,6 +137,12 @@ class AdvanceReplacementTest(unittest.IsolatedAsyncioTestCase):
         waiting = FakeRadarr(movie_file=None, queue=[{**queue_item("downloading", "ok"), "title": RELEASE["title"]}])
         self.assertEqual((await self.state(waiting, **old_style))["state"], "waiting")
         self.assertEqual((await self.state(FakeRadarr(movie_file=NEW), **old_style))["state"], "completed")
+
+    async def test_old_record_is_matched_when_torrent_name_differs(self):
+        for title in ("Movie 2020 (1080p).mkv", "completely different name"):
+            client = FakeRadarr(movie_file=None, queue=[{**queue_item("downloading", "ok"), "title": title}])
+            result = await self.state(client, movie_file_id=None, download_id=None, fail_count=2)
+            self.assertEqual(result["state"], "waiting", title)
 
 
 class SelectImportFileTest(unittest.TestCase):

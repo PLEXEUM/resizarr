@@ -244,6 +244,9 @@ def init_db():
         if column not in pending_columns:
             cursor.execute(f"ALTER TABLE pending_replacements ADD COLUMN {column} {column_type}")
             print(f"Added '{column}' column to pending_replacements table")
+            if column == 'download_id':
+                # Older versions counted every poll of a running download as a failure
+                cursor.execute("UPDATE pending_replacements SET fail_count = 0 WHERE status = 'queued'")
 
     # Migration: Add run_details table for tracking movie details per run
     cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='run_details'")

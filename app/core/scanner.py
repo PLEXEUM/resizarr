@@ -573,8 +573,12 @@ async def run_resizarr(
                 release_tmdb = release.get("tmdbId")
                 release_title = release.get("title", "")
     
-                # Check TMDB match first (most reliable)
-                if movie_tmdb_id and release_tmdb == movie_tmdb_id:
+                # Radarr already worked out which movie a release belongs to (most reliable). Without this, a short
+                # title like "Jungle" also matches "Jumanji: Welcome to the Jungle".
+                if release.get("mappedMovieId"):
+                    (tmdb_matched if release["mappedMovieId"] == movie_id else wrong_tmdb_id).append(release)
+                # Check TMDB match next
+                elif movie_tmdb_id and release_tmdb == movie_tmdb_id:
                     tmdb_matched.append(release)
                 # Check title match (catches releases without TMDB IDs)
                 elif movie_title and re.sub(r'[^a-z0-9]', '', movie_title.lower()) in re.sub(r'[^a-z0-9]', '', release_title.lower()):
