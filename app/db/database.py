@@ -238,6 +238,13 @@ def init_db():
         cursor.execute("ALTER TABLE pending_replacements ADD COLUMN error_message TEXT")
         print("Added 'error_message' column to pending_replacements table")
 
+    # Migration: Add the columns used to follow a replacement until it is imported
+    for column, column_type in (('indexer_id', 'INTEGER'), ('movie_file_id', 'INTEGER'),
+                                ('download_id', 'TEXT'), ('import_command_id', 'INTEGER')):
+        if column not in pending_columns:
+            cursor.execute(f"ALTER TABLE pending_replacements ADD COLUMN {column} {column_type}")
+            print(f"Added '{column}' column to pending_replacements table")
+
     # Migration: Add run_details table for tracking movie details per run
     cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='run_details'")
     if not cursor.fetchone():

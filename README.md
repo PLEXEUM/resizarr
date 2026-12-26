@@ -2,7 +2,7 @@
 
 **Automatically replace oversized movie files with smaller releases in Radarr — no quality compromises, full automation.**
 
-Resizarr scans your Radarr library for movies that exceed your size rules, finds smaller compatible releases, and lets you (or auto-approves) delete the old file and grab the smaller one — all with one click or fully automated.
+Resizarr scans your Radarr library for movies that exceed your size rules, finds smaller compatible releases, and lets you (or auto-approves) grab the smaller one and replace the old file — all with one click or fully automated.
 
 ---
 
@@ -10,7 +10,7 @@ Resizarr scans your Radarr library for movies that exceed your size rules, finds
 
 - **Smart size-based scanning** — Finds any smaller release that saves space
 - **Universal tracker support** — Works with PixelHD, Beyond-HD, Aither, HDBits, and any tracker using numeric torrent IDs
-- **Automatic file deletion** — Old movie file is deleted *before* the new smaller one is grabbed (bypasses Radarr's "existing file meets cutoff" error)
+- **Safe replacement** — The old movie file stays in place until the smaller one has finished downloading. If the download fails, you still have your movie
 - **Pending Approvals UI** — Review, approve single or batch replacements with full details
 - **Manual + Auto mode** — Choose per-scan or set rules for hands-off operation
 - **Cancel button + real-time progress** — Stop a running scan anytime
@@ -31,9 +31,12 @@ Resizarr scans your Radarr library for movies that exceed your size rules, finds
 5. Matching candidates are saved to the **Pending Approvals** table
 6. You review and click **Approve** (or enable auto-approve)
 7. Resizarr:
-   - Deletes the old oversized file
-   - Pushes the exact smaller release to Radarr using the correct GUID/download URL
-8. Radarr downloads the smaller version and your library is updated
+   - Asks Radarr to download that exact release, while the old file stays in place
+   - Waits for the download to finish
+   - Tells Radarr to import it, even if it is a lower quality. Radarr then removes the old file (to its recycle bin, if you set one up)
+8. If the download fails or is removed, the old file is kept and the replacement is marked as failed
+
+Downloads need free space next to your existing library until they are imported.
 
 **Supported Trackers**: PixelHD, Beyond-HD, Aither, HDBits, and any tracker with a numeric torrent ID in the URL.
 
