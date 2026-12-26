@@ -155,6 +155,12 @@ class SeasonReplacementTest(unittest.IsolatedAsyncioTestCase):
         result = await advance_season_replacement(FakeSonarr(files=(21, 22)), record())
         self.assertEqual((result["state"], result["size"]), ("completed", 2 * GB))
 
+    async def test_not_completed_while_import_is_running(self):
+        importing = [{"downloadId": "D", "trackedDownloadState": "importing", "trackedDownloadStatus": "ok"}]
+        for client, changes in ((FakeSonarr(files=(21,), command="started"), {"import_command_id": 5}),
+                                (FakeSonarr(files=(21,), queue=importing), {})):
+            self.assertEqual((await advance_season_replacement(client, record(**changes)))["state"], "importing")
+
     async def test_removed_download_keeps_files(self):
         result = await advance_season_replacement(FakeSonarr(), record(fail_count=2))
         self.assertEqual(result["state"], "failed")

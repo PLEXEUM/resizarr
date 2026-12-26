@@ -53,19 +53,21 @@ async def advance_season_replacement(client, record: dict) -> dict:
     """Move a queued season one step forward. Returns the same kind of result as advance_replacement()."""
     series_id, season = record["movie_id"], record["season_number"]
     original_ids = set(json.loads(record.get("episode_file_ids") or "[]"))
-    files = await client.get_season_files(series_id, season)
-    remaining = original_ids & {f["id"] for f in files}
-
-    if original_ids and files and not remaining:
-        return _completed(files)
-
     command_id = record.get("import_command_id")
+    fail_count = record.get("fail_count") or 0
+
+    # Look at the files only when no import is running. Halfway through, old files are gone before the new ones exist.
     if command_id and await client.get_command_status(command_id) in ("queued", "started"):
         return {"state": "importing", "import_command_id": command_id}
-
-    partly_done = files and len(remaining) < len(original_ids)
     item = find_queue_item(await client.get_queue_items(series_id), record)
-    fail_count = record.get("fail_count") or 0
+    if item and item.get("trackedDownloadState") == "importing":
+        return {"state": "importing"}
+
+    files = await client.get_season_files(series_id, season)
+    remaining = original_ids & {f["id"] for f in files}
+    if original_ids and files and not remaining:
+        return _completed(files)
+    partly_done = files and len(remaining) < len(original_ids)
 
     if not item:
         if fail_count + 1 < MAX_MISSING_POLLS:
