@@ -36,7 +36,7 @@
                     <span class="font-semibold">💾 Space Saved:</span>
                     <span id="total-saved-value">Calculating...</span>
                     <span class="mx-1" style="color: var(--text-secondary)">|</span>
-                    <span class="font-semibold">🎬 Movies:</span>
+                    <span class="font-semibold">🎬 Replaced:</span>
                     <span id="total-movies-value">Calculating...</span>
                     <span class="mx-1" style="color: var(--text-secondary)">|</span>
                     <span class="font-semibold">📊 Avg:</span>
@@ -58,6 +58,12 @@
             </div>
             <div class="p-6">
                 <div class="space-y-4">
+                    <select id="run-app" onchange="loadRuleSummary()" aria-label="What to scan"
+                        class="w-full px-3 py-2 rounded-lg text-sm border"
+                        style="background: var(--bg-primary); border-color: var(--border-color); color: var(--text-primary);">
+                        <option value="radarr">Movies (Radarr)</option>
+                        <option value="sonarr">Seasons (Sonarr)</option>
+                    </select>
                     <div class="flex items-center gap-3">
                         <label class="flex items-center gap-2 cursor-pointer">
                             <input type="checkbox" id="dry-run-toggle" class="accent-indigo-500" />
@@ -161,7 +167,7 @@
             </svg>
             <div>
                 <h2 id="category-title" class="card-header-title">Pending Approvals</h2>
-                <p id="category-subtitle" class="card-header-subtitle">Movies awaiting your decision</p>
+                <p id="category-subtitle" class="card-header-subtitle">Replacements awaiting your decision</p>
             </div>
             <div class="ml-auto">
                 <button id="next-category-btn" 
@@ -221,18 +227,20 @@
 
     async function loadRuleSummary() {
         try {
-            const res = await fetch('/api/rules');
+            const app = document.getElementById('run-app').value;
+            const perEpisode = app === 'sonarr' ? ' per episode' : '';
+            const res = await fetch(`/api/rules?app=${app}`);
             const data = await res.json();
             const el = document.getElementById('rule-summary');
             if (!data.configured) {
-                el.innerHTML = '<a href="/rules" style="color: var(--accent)">No rules configured. Click to set up.</a>';
+                el.innerHTML = `<a href="/rules?app=${app}" style="color: var(--accent)">No rules configured. Click to set up.</a>`;
                 return;
             }
             el.innerHTML = `
                 <p>Replace files <strong>${data.current_operator === '>' ? 'larger' : 'smaller'} than
-                ${data.current_size} ${data.current_unit}</strong></p>
+                ${data.current_size} ${data.current_unit}${perEpisode}</strong></p>
                 <p class="mt-1">Find replacements <strong>${data.target_operator === '<' ? 'smaller' : 'larger'} than
-                ${data.target_size} ${data.target_unit}</strong></p>
+                ${data.target_size} ${data.target_unit}${perEpisode}</strong></p>
                 <p class="mt-1">Quality: <strong>${data.quality_rule}</strong> |
                 Trigger: <strong>${data.trigger_logic}</strong></p>
                 ${data.min_quality_threshold ? `<p class="mt-1">Min Quality Threshold: <strong>${data.min_quality_threshold}</strong></p>` : ''}
@@ -289,10 +297,10 @@
     
         // Update the card title and subtitle
         const titles = {
-            'processed': { title: 'Processed Movies', subtitle: 'All movies scanned in the last run' },
-            'pending': { title: 'Pending Approvals', subtitle: 'Movies awaiting your decision' },
-            'approved': { title: 'Approved Replacements', subtitle: 'Movies queued or completed' },
-            'skipped': { title: 'Skipped Items', subtitle: 'Movies that did not meet criteria' }
+            'processed': { title: 'Processed', subtitle: 'Everything scanned in the last run' },
+            'pending': { title: 'Pending Approvals', subtitle: 'Replacements awaiting your decision' },
+            'approved': { title: 'Approved Replacements', subtitle: 'Queued or completed' },
+            'skipped': { title: 'Skipped Items', subtitle: 'Did not meet criteria' }
         };
     
         document.getElementById('category-title').textContent = titles[category].title;
@@ -329,7 +337,7 @@
                 renderCategoryTable(container, data.movies, category);
             } else {
                 const emptyMessages = {
-                    'processed': 'No processed movies found.',
+                    'processed': 'Nothing processed yet.',
                     'pending': 'No pending approvals.',
                     'approved': 'No approved replacements for this run.',
                     'skipped': 'No skipped items found.'
@@ -349,7 +357,7 @@
         // Define columns based on category
         if (category === 'processed') {
             html += `
-                        <th>Movie</th>
+                        <th>Title</th>
                         <th>Year</th>
                         <th>⭐ TMDB</th>
                         <th>Current Size</th>
@@ -359,7 +367,7 @@
             `;
         } else if (category === 'pending') {
             html += `
-                        <th>Movie</th>
+                        <th>Title</th>
                         <th>Year</th>
                         <th>⭐ TMDB</th>
                         <th>Current Size</th>
@@ -373,7 +381,7 @@
             `;
         } else if (category === 'approved') {
             html += `
-                        <th>Movie</th>
+                        <th>Title</th>
                         <th>Year</th>
                         <th>⭐ TMDB</th>
                         <th>Current Size</th>
@@ -386,7 +394,7 @@
             `;
         } else if (category === 'skipped') {
             html += `
-                        <th>Movie</th>
+                        <th>Title</th>
                         <th>Year</th>
                         <th>⭐ TMDB</th>
                         <th>Current Size</th>
@@ -417,7 +425,11 @@
             } else if (category === 'pending') {
                 const tmdbRating = movie.tmdb_rating ? `<div class="flex items-center gap-1"><span class="star">★</span><span>${movie.tmdb_rating.toFixed(1)}</span></div>` : 'N/A';
                 html += `
-                    <td class="font-medium" style="color: var(--text-primary)">${escapeHtml(movie.title)}</td>
+                    <td class="font-medium" style="color: var(--text-primary)">
+                        ${escapeHtml(movie.title)}
+                        <div class="text-xs font-normal" style="color: var(--text-secondary); word-break: break-word;">${escapeHtml(movie.release_title)}</div>
+                        ${movie.error_message ? `<div class="text-xs font-normal" style="color: var(--danger)">${escapeHtml(movie.error_message)}</div>` : ''}
+                    </td>
                     <td style="color: var(--text-secondary)">${movie.year || 'N/A'}</td>
                     <td>${tmdbRating}</td>
                     <td style="color: var(--text-primary)">${movie.current_size_gb?.toFixed(2) || 'N/A'} GB</td>
@@ -631,7 +643,7 @@
                             } else if (progressData.is_running) {
                                 document.getElementById('progress-bar').style.width = '10%';
                                 document.getElementById('progress-pct').textContent = 'starting...';
-                                document.getElementById('progress-label').textContent = 'Fetching movies from Radarr...';
+                                document.getElementById('progress-label').textContent = 'Fetching your library...';
                             }
                             
                             if (progressData.cancelled) {
@@ -641,7 +653,7 @@
                                     pollInterval = null;
                                 }
                                 document.getElementById('progress-label').textContent = 
-                                    `⛔ Cancelled after ${progressData.current} movies`;
+                                    `⛔ Cancelled after ${progressData.current} items`;
                                 document.getElementById('progress-bar').style.width = '100%';
     
                                 setTimeout(() => {
@@ -715,6 +727,7 @@
                     <p class="text-xs mt-3" style="color: var(--text-secondary)">
                         ${r.dry_run ? '🔍 Dry run — ' : ''}
                         Started: ${r.started_at || 'N/A'} |
+                        Scanned: ${r.app === 'sonarr' ? 'Seasons (Sonarr)' : 'Movies (Radarr)'} |
                         Mode: ${r.mode || 'N/A'}
                     </p>
                 `;
@@ -751,7 +764,7 @@
         const isDryRun = document.getElementById('dry-run-toggle').checked;
         document.getElementById('confirm-text').textContent = isDryRun
             ? 'This will run in dry run mode — no changes will be made. A CSV report will be generated.'
-            : 'This will scan your movies and trigger replacements based on your rules. Are you sure?';
+            : `This will scan your ${document.getElementById('run-app').value === 'sonarr' ? 'seasons' : 'movies'} and trigger replacements based on your rules. Are you sure?`;
         document.getElementById('confirm-dialog').classList.remove('hidden');
     }
 
@@ -769,7 +782,7 @@
         document.getElementById('progress-label').textContent = 'Starting scan...';
         
         try {
-            const res = await fetch(`/api/run?dry_run=${isDryRun}`, { method: 'POST' });
+            const res = await fetch(`/api/run?dry_run=${isDryRun}&app=${document.getElementById('run-app').value}`, { method: 'POST' });
             if (res.ok) {
                 currentRunStartTime = null;
                 showToast(isDryRun ? 'Dry run started!' : 'Run started!', 'success');
@@ -852,7 +865,7 @@
         const res = await fetch(`/api/run/${currentRunId}/cancel`, { method: 'POST' });
         
         if (res.ok) {
-            showToast('Cancelling scan... will stop after current movie', 'info');
+            showToast('Cancelling scan... will stop after the current item', 'info');
             startCancelConfirmationPolling();
         } else {
             const data = await res.json();
@@ -888,7 +901,7 @@
                     document.getElementById('progress-bar').style.width = '0%';
                     document.getElementById('progress-pct').textContent = '0%';
                     document.getElementById('progress-label').textContent = data.cancelled 
-                        ? `⛔ Cancelled after ${data.current} movies` 
+                        ? `⛔ Cancelled after ${data.current} items` 
                         : 'Scan completed';
                     document.getElementById('progress-bar').style.background = 'var(--accent)';
 
@@ -899,7 +912,7 @@
                     }, 1500);
 
                     if (data.cancelled) {
-                        showToast(`Scan cancelled after ${data.current} movies`, 'warning');
+                        showToast(`Scan cancelled after ${data.current} items`, 'warning');
                     } else if (data.completed) {
                         showToast('Scan completed!', 'success');
                     }
@@ -922,7 +935,7 @@
                       '• Clear all category lists (processed, pending, approved, skipped)\n' +
                       '• Clear pending approvals\n' +
                       '• Reset the last run summary\n\n' +
-                      'This does NOT affect your rules configuration or Radarr settings.\n\n' +
+                      'This does NOT affect your rules or connection settings.\n\n' +
                       'This action cannot be undone. Continue?')) {
             return;
         }

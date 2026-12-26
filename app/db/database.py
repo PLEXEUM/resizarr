@@ -248,6 +248,21 @@ def init_db():
                 # Older versions counted every poll of a running download as a failure
                 cursor.execute("UPDATE pending_replacements SET fail_count = 0 WHERE status = 'queued'")
 
+    # Migration: Add the columns used for Sonarr. For Sonarr, movie_id holds the series ID.
+    for table, columns in (
+        ('config', (('sonarr_url', 'TEXT'), ('sonarr_api_key', 'TEXT'))),
+        ('pending_replacements', (('app', "TEXT DEFAULT 'radarr'"), ('season_number', 'INTEGER'),
+                                  ('episode_file_ids', 'TEXT'))),
+        ('completed_jobs', (('app', "TEXT DEFAULT 'radarr'"), ('season_number', 'INTEGER'))),
+        ('run_history', (('app', "TEXT DEFAULT 'radarr'"),)),
+    ):
+        cursor.execute(f"PRAGMA table_info({table})")
+        existing = [row[1] for row in cursor.fetchall()]
+        for column, column_type in columns:
+            if column not in existing:
+                cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_type}")
+                print(f"Added '{column}' column to {table} table")
+
     # Migration: Add run_details table for tracking movie details per run
     cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='run_details'")
     if not cursor.fetchone():

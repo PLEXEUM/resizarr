@@ -1,6 +1,6 @@
 # Resizarr
 
-**Automatically replace oversized movie files with smaller releases in Radarr — no quality compromises, full automation.**
+**Automatically replace oversized movies in Radarr and seasons in Sonarr with smaller releases — no quality compromises, full automation.**
 
 Resizarr scans your Radarr library for movies that exceed your size rules, finds smaller compatible releases, and lets you (or auto-approves) grab the smaller one and replace the old file — all with one click or fully automated.
 
@@ -9,6 +9,7 @@ Resizarr scans your Radarr library for movies that exceed your size rules, finds
 ## ✨ Features
 
 - **Smart size-based scanning** — Finds any smaller release that saves space
+- **Sonarr support** — Replaces large seasons with smaller season packs, with their own rules
 - **Universal tracker support** — Works with PixelHD, Beyond-HD, Aither, HDBits, and any tracker using numeric torrent IDs
 - **Safe replacement** — The old movie file stays in place until the smaller one has finished downloading. If the download fails, you still have your movie
 - **Pending Approvals UI** — Review, approve single or batch replacements with full details
@@ -37,6 +38,17 @@ Resizarr scans your Radarr library for movies that exceed your size rules, finds
 8. If the download fails or is removed, the old file is kept and the replacement is marked as failed
 
 Downloads need free space next to your existing library until they are imported.
+
+### Seasons (Sonarr)
+
+Sonarr is optional. Add it under **Settings**, then choose **Seasons (Sonarr)** on the Rules page to set its rules.
+
+- Sizes are **per episode**, so one rule works for short and long seasons.
+- Only complete seasons are scanned. Specials, seasons with missing episodes and seasons that are still airing are skipped.
+- A season is replaced with one season pack for exactly that season. Single episodes and multi-season packs are not used.
+- As with movies, the current episodes stay in place until the pack has been downloaded. Episodes that are missing from the pack, or not smaller, are kept.
+
+---
 
 **Supported Trackers**: PixelHD, Beyond-HD, Aither, HDBits, and any tracker with a numeric torrent ID in the URL.
 
@@ -70,7 +82,7 @@ docker-compose up -d
 ### First-time Setup
 
 1. Go to the **Config** section in the dashboard
-2. Enter your Radarr URL and API key
+2. Enter your Radarr and/or Sonarr URL and API key
 3. Set your size rules (target threshold, operator, excluded extensions, etc.)
 4. All settings are saved automatically in SQLite
 

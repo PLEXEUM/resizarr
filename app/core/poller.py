@@ -2,8 +2,9 @@ import asyncio
 from datetime import datetime
 from app.utils.logger import get_logger
 from app.db.database import get_connection
-from app.core.radarr_client import RadarrClient
+from app.core.clients import APPS, get_client
 from app.core.replacer import advance_replacement
+from app.core.season_replacer import advance_season_replacement
 
 logger = get_logger()
 
@@ -24,16 +25,16 @@ async def poll_pending_replacements():
 
     try:
         config = conn.execute("SELECT * FROM config WHERE id = 1").fetchone()
-        if not config or not config["radarr_url"]:
-            logger.warning("Radarr not configured, skipping poll")
+        clients = {app: client for app in APPS if (client := get_client(config, app))}
+        if not clients:
+            logger.warning("Radarr and Sonarr are not configured, skipping poll")
             return
-
-        client = RadarrClient(config["radarr_url"], config["radarr_api_key"])
 
         queued = conn.execute("SELECT * FROM pending_replacements WHERE status = 'queued'").fetchall()
         logger.info(f"Polling {len(queued)} queued replacements" if queued else "No queued replacements to poll")
         for record in queued:
-            await check_record_status(client, conn, dict(record))
+            if record["app"] in clients:
+                await check_record_status(clients[record["app"]], conn, dict(record))
 
         # Purge old run history (keep last 100)
         conn.execute("""
@@ -57,9 +58,10 @@ async def check_record_status(client, conn, record: dict):
     """Move one queued replacement forward and save the result."""
     title = record["movie_title"]
     try:
-        result = await advance_replacement(client, record)
+        advance = advance_season_replacement if record["app"] == "sonarr" else advance_replacement
+        result = await advance(client, record)
     except Exception as e:
-        # Radarr may just be unreachable, so keep the replacement queued and try again next time
+        # Radarr or Sonarr may just be unreachable, so keep the replacement queued and try again next time
         logger.error(f"Poll failed for '{title}': {e}")
         conn.execute("UPDATE pending_replacements SET error_message = ? WHERE id = ?", (str(e)[:200], record["id"]))
         conn.commit()
@@ -69,7 +71,7 @@ async def check_record_status(client, conn, record: dict):
     message = result.get("message")
 
     if state == "completed":
-        finish_record(conn, record, result["movie_file"])
+        finish_record(conn, record, result["size"] / (1024 ** 3), result["quality"])
     elif state == "failed":
         logger.error(f"Replacement failed for '{title}': {message}")
         now = datetime.utcnow()
@@ -80,11 +82,11 @@ async def check_record_status(client, conn, record: dict):
         """, (now, message, record["id"]))
         conn.execute("""
             UPDATE completed_jobs SET status = 'failed', completed_at = ?
-            WHERE movie_id = ? AND status = 'queued'
-        """, (now, record["movie_id"]))
+            WHERE app = ? AND movie_id = ? AND season_number IS ? AND status = 'queued'
+        """, (now, record["app"], record["movie_id"], record["season_number"]))
     else:
         if state == "importing":
-            logger.info(f"Download finished for '{title}', Radarr is importing it")
+            logger.info(f"Download finished for '{title}', {client.app_name} is importing it")
         fail_count = record["fail_count"] or 0
         if result.get("problem"):
             fail_count += 1
@@ -98,10 +100,8 @@ async def check_record_status(client, conn, record: dict):
     conn.commit()
 
 
-def finish_record(conn, record: dict, movie_file: dict):
+def finish_record(conn, record: dict, new_size_gb: float, new_quality: str):
     """Mark a replacement as completed and add it to the space saved."""
-    new_size_gb = movie_file.get("size", 0) / (1024 ** 3)
-    new_quality = movie_file.get("quality", {}).get("quality", {}).get("name", "Unknown")
     space_saved = record["current_size_gb"] - new_size_gb
     now = datetime.utcnow()
 
@@ -115,8 +115,8 @@ def finish_record(conn, record: dict, movie_file: dict):
     conn.execute("""
         UPDATE completed_jobs
         SET status = 'completed', completed_at = ?, found_size_gb = ?, found_quality = ?
-        WHERE movie_id = ? AND status = 'queued'
-    """, (now, new_size_gb, new_quality, record["movie_id"]))
+        WHERE app = ? AND movie_id = ? AND season_number IS ? AND status = 'queued'
+    """, (now, new_size_gb, new_quality, record["app"], record["movie_id"], record["season_number"]))
     if space_saved > 0:
         conn.execute("UPDATE stats SET total_space_saved_gb = total_space_saved_gb + ? WHERE id = 1", (space_saved,))
 

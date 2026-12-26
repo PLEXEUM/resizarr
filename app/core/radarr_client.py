@@ -18,6 +18,8 @@ class ReleaseNotCachedError(Exception):
 
 
 class RadarrClient:
+    app_name = "Radarr"
+
     def __init__(self, base_url: str, api_key: str):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
@@ -43,19 +45,19 @@ class RadarrClient:
             except httpx.HTTPStatusError as e:
                 last_error = e
                 error_body = e.response.text if hasattr(e.response, 'text') else str(e)
-                logger.warning(f"Radarr API error (attempt {attempt}/3): {e.response.status_code}")
+                logger.warning(f"{self.app_name} API error (attempt {attempt}/3): {e.response.status_code}")
                 logger.warning(f"Error response body: {error_body[:500]}")
             except httpx.RequestError as e:
                 last_error = e
-                logger.warning(f"Radarr connection error (attempt {attempt}/3): {redact(str(e))}")
+                logger.warning(f"{self.app_name} connection error (attempt {attempt}/3): {redact(str(e))}")
 
             if attempt < 3:
                 wait = 2 ** attempt
                 logger.info(f"Retrying in {wait} seconds...")
                 await asyncio.sleep(wait)
 
-        logger.error(f"Radarr API failed after 3 attempts: {redact(str(last_error))}")
-        raise ConnectionError(f"Radarr API unreachable after 3 attempts")
+        logger.error(f"{self.app_name} API failed after 3 attempts: {redact(str(last_error))}")
+        raise ConnectionError(f"{self.app_name} API unreachable after 3 attempts")
 
     async def test_connection(self, url: str, api_key: str) -> tuple[bool, str]:
         """Test connection to a Radarr instance."""

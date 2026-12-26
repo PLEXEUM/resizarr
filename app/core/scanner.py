@@ -56,21 +56,24 @@ def matches_condition(file_size_gb: float, operator: str, threshold_gb: float) -
     return False
 
 def insert_replacement(conn, movie: dict, size_gb: float, current_quality: str, candidate: dict,
-                       is_downgrade: bool, mode: str, run_id: int) -> dict:
-    """Add a pending replacement and return it."""
+                       is_downgrade: bool, mode: str, run_id: int, app: str = "radarr",
+                       season_number: Optional[int] = None) -> dict:
+    """Add a pending replacement and return it. For Sonarr, `movie` holds the series ID and season title."""
     release = candidate["release"]
     record_id = conn.execute("""
         INSERT INTO pending_replacements
         (movie_id, movie_title, movie_year, current_size_gb, current_quality,
          found_size_gb, found_quality, quality_downgrade, status,
-         release_guid, indexer_id, download_url, mode, indexer, seeders, release_title, tmdb_rating, run_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         release_guid, indexer_id, download_url, mode, indexer, seeders, release_title, tmdb_rating, run_id,
+         app, season_number)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         movie.get("id"), movie.get("title", "Unknown"), movie.get("year"), size_gb, str(current_quality),
         candidate["size_gb"], str(candidate["quality"]), 1 if is_downgrade else 0,
         release.get("guid"), release.get("indexerId"), candidate.get("download_url"), mode,
         release.get("indexer"), candidate.get("peers", 0), release.get("title"),
-        movie.get("ratings", {}).get("tmdb", {}).get("value") or movie.get("tmdbRating"), run_id
+        movie.get("ratings", {}).get("tmdb", {}).get("value") or movie.get("tmdbRating"), run_id,
+        app, season_number
     )).lastrowid
     conn.commit()
     return dict(conn.execute("SELECT * FROM pending_replacements WHERE id = ?", (record_id,)).fetchone())
@@ -172,7 +175,7 @@ async def run_resizarr(
     try:
         # --- CLEAR EXISTING PENDING APPROVALS ---
         # Clear existing pending approvals before new run
-        deleted_count = conn.execute("DELETE FROM pending_replacements WHERE status = 'pending'")
+        deleted_count = conn.execute("DELETE FROM pending_replacements WHERE status = 'pending' AND app = 'radarr'")
         conn.commit()
         logger.info(f"Cleared {deleted_count.rowcount} existing pending approvals before new run")
         # --- END CLEAR BLOCK ---
@@ -533,6 +536,7 @@ async def run_resizarr(
                 recently_resized = conn.execute("""
                     SELECT 1 FROM completed_jobs
                     WHERE movie_id = ?
+                      AND app = 'radarr'
                       AND status IN ('queued', 'completed')
                       AND completed_at > datetime('now', ?)
                     LIMIT 1

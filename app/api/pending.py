@@ -3,8 +3,9 @@ from pydantic import BaseModel
 from typing import Optional
 
 from app.db.database import get_connection
-from app.core.radarr_client import RadarrClient
+from app.core.clients import get_client
 from app.core.replacer import ReplacementError, start_replacement
+from app.core.season_replacer import start_season_replacement
 from app.utils.logger import get_logger
 
 router = APIRouter()
@@ -34,7 +35,7 @@ async def get_pending(page: int = 1, per_page: int = 20):
 
     records = conn.execute("""
         SELECT id, movie_title, movie_year, current_size_gb, current_quality,
-           found_size_gb, found_quality, created_at, indexer, seeders, release_title, tmdb_rating
+           found_size_gb, found_quality, created_at, indexer, seeders, release_title, tmdb_rating, app, season_number
         FROM pending_replacements
         WHERE status = 'pending'
         ORDER BY created_at DESC
@@ -75,20 +76,21 @@ async def approve_pending(record_id: int, data: ApproveInput):
         )
     
     config = conn.execute("SELECT * FROM config WHERE id = 1").fetchone()
-    if not config or not config["radarr_url"]:
+    client = get_client(config, record["app"])
+    if not client:
         conn.close()
-        raise HTTPException(status_code=400, detail="Radarr not configured")
+        raise HTTPException(status_code=400, detail=f"{record['app'].title()} not configured")
 
     try:
-        await approve_record(conn, RadarrClient(config["radarr_url"], config["radarr_api_key"]), record)
+        await approve_record(conn, client, record)
         return {"success": True, "message": f"Approved: {record['movie_title']}"}
     except ReplacementError as e:
-        raise HTTPException(status_code=502, detail=f"{e} The current file was not changed.")
+        raise HTTPException(status_code=502, detail=f"{e} Nothing was replaced.")
     finally:
         conn.close()
 
 
-async def approve_record(conn, client: RadarrClient, record: dict, mode: str = "manual"):
+async def approve_record(conn, client, record: dict, mode: str = "manual"):
     """Start the replacement for a pending record. The poller finishes it once the download is done."""
     title = record["movie_title"]
     if record["quality_downgrade"]:
@@ -100,14 +102,16 @@ async def approve_record(conn, client: RadarrClient, record: dict, mode: str = "
         SET status = 'queued', queued_at = datetime('now'), fail_count = 0, error_message = NULL
         WHERE id = ? AND status = 'pending'
           AND NOT EXISTS (SELECT 1 FROM pending_replacements other
-                          WHERE other.movie_id = ? AND other.status = 'queued')
-    """, (record["id"], record["movie_id"])).rowcount
+                          WHERE other.app = ? AND other.movie_id = ? AND other.season_number IS ?
+                            AND other.status = 'queued')
+    """, (record["id"], record["app"], record["movie_id"], record["season_number"])).rowcount
     conn.commit()
     if not claimed:
         raise ReplacementError(f"A replacement for '{title}' is already in progress.")
 
     try:
-        started = await start_replacement(client, record)
+        start = start_season_replacement if record["app"] == "sonarr" else start_replacement
+        started = await start(client, record)
     except Exception as e:
         logger.error(f"Could not start replacement for '{title}': {e}")
         conn.execute("""
@@ -120,9 +124,10 @@ async def approve_record(conn, client: RadarrClient, record: dict, mode: str = "
 
     conn.execute("""
         UPDATE pending_replacements
-        SET movie_file_id = ?, download_id = ?, release_title = ?
+        SET movie_file_id = ?, episode_file_ids = ?, download_id = ?, release_title = ?
         WHERE id = ?
-    """, (started["movie_file_id"], started["download_id"], started["release_title"], record["id"]))
+    """, (started.get("movie_file_id"), started.get("episode_file_ids"), started["download_id"],
+          started["release_title"], record["id"]))
     conn.commit()
 
     await add_completed_job(
@@ -139,7 +144,9 @@ async def approve_record(conn, client: RadarrClient, record: dict, mode: str = "
         seeders=record.get("seeders", 0),
         tmdb_rating=record.get("tmdb_rating"),
         run_id=record.get("run_id"),
-        conn=conn
+        conn=conn,
+        app=record["app"],
+        season_number=record["season_number"]
     )
     logger.info(f"Approved '{title}'. The current file stays in place until the download has finished.")
 
@@ -154,12 +161,6 @@ async def approve_batch(data: BatchApproveInput):
 
     conn = get_connection()
     config = conn.execute("SELECT * FROM config WHERE id = 1").fetchone()
-    if not config or not config["radarr_url"]:
-        conn.close()
-        raise HTTPException(status_code=400, detail="Radarr not configured")
-
-    client = RadarrClient(config["radarr_url"], config["radarr_api_key"])
-
     approved = []
     failed = []
 
@@ -173,6 +174,11 @@ async def approve_batch(data: BatchApproveInput):
             continue
 
         record = dict(record)
+
+        client = get_client(config, record["app"])
+        if not client:
+            failed.append(record_id)
+            continue
 
         try:
             await approve_record(conn, client, record)
@@ -222,6 +228,8 @@ async def delete_pending(record_id: int):
         conn.close()
         raise HTTPException(status_code=404, detail="Record not found")
 
+    record = dict(record)
+
     # Add to completed jobs as rejected
     await add_completed_job(
         movie_id=record["movie_id"],
@@ -236,7 +244,9 @@ async def delete_pending(record_id: int):
         indexer=record.get("indexer"),
         seeders=record.get("seeders", 0),
         tmdb_rating=record.get("tmdb_rating"),
-        run_id=record.get("run_id")
+        run_id=record.get("run_id"),
+        app=record["app"],
+        season_number=record["season_number"]
     )
 
     conn.execute(
@@ -295,7 +305,7 @@ async def add_completed_job(movie_id: int, movie_title: str, movie_year: int,
                             found_size_gb: float, found_quality: str,
                             mode: str, status: str, indexer: str = None,
                             seeders: int = 0, tmdb_rating: float = None, run_id: int = None,
-                            conn=None):
+                            conn=None, app: str = "radarr", season_number: int = None):
 
     """Add a completed job record. If conn is provided, use it; otherwise open a new connection."""
     if conn is None:
@@ -307,10 +317,12 @@ async def add_completed_job(movie_id: int, movie_title: str, movie_year: int,
     conn.execute("""
         INSERT INTO completed_jobs
         (movie_id, movie_title, movie_year, current_size_gb, current_quality,
-         found_size_gb, found_quality, mode, status, completed_at, indexer, seeders, tmdb_rating, run_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?)
+         found_size_gb, found_quality, mode, status, completed_at, indexer, seeders, tmdb_rating, run_id,
+         app, season_number)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, ?, ?)
     """, (movie_id, movie_title, movie_year, current_size_gb, current_quality,
-          found_size_gb, found_quality, mode, status, indexer, seeders, tmdb_rating, run_id))
+          found_size_gb, found_quality, mode, status, indexer, seeders, tmdb_rating, run_id,
+          app, season_number))
     conn.commit()
     if should_close:
         conn.close()

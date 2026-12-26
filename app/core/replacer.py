@@ -82,16 +82,16 @@ async def start_replacement(client, record: dict) -> dict:
 
     return {
         "movie_file_id": movie_file["id"] if movie_file else None,
-        "download_id": await _find_download_id(client, movie_id, last_grab_id),
+        "download_id": await find_download_id(lambda: client.get_grab_history(movie_id), last_grab_id),
         "release_title": title,
     }
 
 
-async def _find_download_id(client, movie_id: int, last_grab_id: int) -> Optional[str]:
-    """Get the download client ID of the grab we just made from Radarr's history."""
+async def find_download_id(get_history, last_grab_id: int) -> Optional[str]:
+    """Get the download client ID of the grab we just made from the grab history."""
     for _ in range(5):
         try:
-            grabs = [h for h in await client.get_grab_history(movie_id) if h["id"] > last_grab_id]
+            grabs = [h for h in await get_history() if h["id"] > last_grab_id]
             if grabs:
                 return max(grabs, key=lambda h: h["id"]).get("downloadId")
         except Exception as e:
@@ -103,18 +103,19 @@ async def _find_download_id(client, movie_id: int, last_grab_id: int) -> Optiona
 async def advance_replacement(client, record: dict) -> dict:
     """Move a queued replacement one step forward.
 
-    Returns {"state": "waiting" | "importing" | "completed" | "failed"} plus "message", "movie_file" and
-    "import_command_id" where relevant.
+    Returns {"state": "waiting" | "importing" | "completed" | "failed"} plus "message", "size",
+    "quality" and "import_command_id" where relevant.
     """
     movie_file = (await client.get_movie(record["movie_id"])).get("movieFile")
     if movie_file and _is_new_file(movie_file, record):
-        return {"state": "completed", "movie_file": movie_file}
+        return {"state": "completed", "size": movie_file.get("size", 0),
+                "quality": movie_file.get("quality", {}).get("quality", {}).get("name", "Unknown")}
 
     command_id = record.get("import_command_id")
     if command_id and await client.get_command_status(command_id) in ("queued", "started"):
         return {"state": "importing", "import_command_id": command_id}
 
-    item = _find_queue_item(await client.get_queue_items(record["movie_id"]), record)
+    item = find_queue_item(await client.get_queue_items(record["movie_id"]), record)
     fail_count = record.get("fail_count") or 0
 
     if not item:
@@ -122,10 +123,7 @@ async def advance_replacement(client, record: dict) -> dict:
             return {"state": "failed", "message": "Download is no longer in Radarr's queue. " + _kept(movie_file)}
         return {"state": "waiting", "problem": True, "message": "Download not found in Radarr's queue"}
 
-    # Radarr adds a warning once it has tried and refused the import. Before that it may still import by itself.
-    refused = (item.get("trackedDownloadState") in ("importPending", "importBlocked")
-               and item.get("trackedDownloadStatus") == "warning")
-    if not refused:
+    if not import_was_refused(item):
         return {"state": "waiting"}
 
     if command_id and fail_count + 1 >= MAX_IMPORT_ATTEMPTS:
@@ -141,6 +139,17 @@ async def advance_replacement(client, record: dict) -> dict:
     return {"state": "importing", "import_command_id": new_command_id, "problem": bool(command_id)}
 
 
+def import_was_refused(item: dict) -> bool:
+    """Radarr and Sonarr add a warning once they have refused an import. Before that they may still import it."""
+    return (item.get("trackedDownloadState") in ("importPending", "importBlocked")
+            and item.get("trackedDownloadStatus") == "warning")
+
+
+def unexpected_rejections(file: dict) -> list:
+    reasons = [r.get("reason", "") for r in file.get("rejections", [])]
+    return [r for r in reasons if not r.lower().startswith(EXPECTED_REJECTIONS)]
+
+
 def _is_new_file(movie_file: dict, record: dict) -> bool:
     if record.get("movie_file_id"):
         return movie_file["id"] != record["movie_file_id"]
@@ -148,7 +157,7 @@ def _is_new_file(movie_file: dict, record: dict) -> bool:
     return abs(movie_file.get("size", 0) / GB - record["current_size_gb"]) > 0.01
 
 
-def _find_queue_item(items: list, record: dict) -> Optional[dict]:
+def find_queue_item(items: list, record: dict) -> Optional[dict]:
     download_id = (record.get("download_id") or "").lower()
     for item in items:
         if download_id and (item.get("downloadId") or "").lower() == download_id:
@@ -177,8 +186,7 @@ def select_import_file(files: list, movie_id: int, current_size: Optional[int]) 
         return None, "The download has no file that Radarr matches to this movie"
 
     chosen = max(files, key=lambda f: f.get("size", 0))
-    unexpected = [r.get("reason", "") for r in chosen.get("rejections", [])
-                  if not r.get("reason", "").lower().startswith(EXPECTED_REJECTIONS)]
+    unexpected = unexpected_rejections(chosen)
     if unexpected:
         return None, f"Radarr rejected the download: {'; '.join(unexpected)}"
     if current_size and chosen.get("size", 0) >= current_size:
