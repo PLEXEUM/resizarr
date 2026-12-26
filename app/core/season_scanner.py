@@ -176,7 +176,7 @@ async def run_season_scan(dry_run: bool = False, batch_limit: int = 0, progress_
                 result = await _check_season(client, conn, season, rules, exclusions, db_run_id, dry_run)
             except Exception as e:
                 logger.error(f"Could not check {season['title']}: {e}")
-                result = {"count": "replacements_failed", "outcome": "Failed", "reason": f"❌ {e}"}
+                result = {"count": "quality_skipped", "outcome": "Skipped", "reason": f"❌ {e}"}
             summary[result["count"]] += 1
             _save_details(conn, db_run_id, season, result)
             csv_rows.append(_csv_row(season, result))

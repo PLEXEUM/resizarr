@@ -1,10 +1,14 @@
 """Run with: python -m unittest discover tests"""
 import json
 import unittest
+from unittest.mock import patch
+
+import httpx
 
 from app.core.season_replacer import advance_season_replacement, select_episode_files, start_season_replacement
 from app.core.replacer import ReplacementError
 from app.core.season_scanner import find_oversized_seasons, next_batch, pick_season_pack
+from app.core.sonarr_client import SonarrClient
 
 GB = 1024 ** 3
 NOT_UPGRADE = {"reason": "Not an upgrade for existing episode file(s). Existing quality: Bluray-1080p."}
@@ -121,6 +125,14 @@ def record(**changes):
 
 
 REFUSED = [{"downloadId": "D", "trackedDownloadState": "importPending", "trackedDownloadStatus": "warning"}] * 2
+
+
+class SearchSeasonTest(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_search_is_not_repeated(self):
+        with patch("httpx.AsyncClient.request", side_effect=httpx.ReadTimeout("")) as request:
+            with self.assertRaisesRegex(ConnectionError, "took longer than 5 minutes"):
+                await SonarrClient("http://sonarr", "key").search_season(7, 1)
+        self.assertEqual(request.call_count, 1)
 
 
 class SeasonReplacementTest(unittest.IsolatedAsyncioTestCase):

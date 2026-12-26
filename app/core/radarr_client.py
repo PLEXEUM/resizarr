@@ -28,12 +28,12 @@ class RadarrClient:
             "Content-Type": "application/json"
         }
 
-    async def _request(self, method: str, endpoint: str, timeout: int = 60, **kwargs) -> dict:
+    async def _request(self, method: str, endpoint: str, timeout: int = 60, attempts: int = 3, **kwargs) -> dict:
         """Make an HTTP request with retry logic and full error logging."""
         url = f"{self.base_url}/api/v3/{endpoint}"
         last_error = None
 
-        for attempt in range(1, 4):
+        for attempt in range(1, attempts + 1):
             try:
                 async with httpx.AsyncClient(timeout=timeout) as client:
                     response = await client.request(method, url, headers=self.headers, **kwargs)
@@ -45,19 +45,19 @@ class RadarrClient:
             except httpx.HTTPStatusError as e:
                 last_error = e
                 error_body = e.response.text if hasattr(e.response, 'text') else str(e)
-                logger.warning(f"{self.app_name} API error (attempt {attempt}/3): {e.response.status_code}")
+                logger.warning(f"{self.app_name} API error (attempt {attempt}/{attempts}): {e.response.status_code}")
                 logger.warning(f"Error response body: {error_body[:500]}")
             except httpx.RequestError as e:
                 last_error = e
-                logger.warning(f"{self.app_name} connection error (attempt {attempt}/3): {redact(str(e))}")
+                logger.warning(f"{self.app_name} connection error (attempt {attempt}/{attempts}): {redact(str(e)) or type(e).__name__}")
 
-            if attempt < 3:
+            if attempt < attempts:
                 wait = 2 ** attempt
                 logger.info(f"Retrying in {wait} seconds...")
                 await asyncio.sleep(wait)
 
-        logger.error(f"{self.app_name} API failed after 3 attempts: {redact(str(last_error))}")
-        raise ConnectionError(f"{self.app_name} API unreachable after 3 attempts")
+        logger.error(f"{self.app_name} API failed after {attempts} attempt(s): {redact(str(last_error))}")
+        raise ConnectionError(f"{self.app_name} API unreachable after {attempts} attempt(s)")
 
     async def test_connection(self, url: str, api_key: str) -> tuple[bool, str]:
         """Test connection to a Radarr instance."""

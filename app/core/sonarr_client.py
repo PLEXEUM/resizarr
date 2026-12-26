@@ -5,6 +5,8 @@ from app.utils.logger import get_logger
 
 logger = get_logger()
 
+SEARCH_TIMEOUT = 300
+
 
 class SonarrClient(RadarrClient):
     """Sonarr's API works the same as Radarr's for requests, commands, grabs and custom formats."""
@@ -31,9 +33,16 @@ class SonarrClient(RadarrClient):
         return [f for f in files if f.get("seasonNumber") == season_number]
 
     async def search_season(self, series_id: int, season_number: int) -> list:
-        """Search all indexers for a season."""
-        return await self._request("GET", "release", timeout=180,
-                                   params={"seriesId": series_id, "seasonNumber": season_number})
+        """Search all indexers for a season.
+
+        This can take minutes for anime, where Sonarr also searches every episode. Not retried, because Sonarr
+        would start the whole search again.
+        """
+        try:
+            return await self._request("GET", "release", timeout=SEARCH_TIMEOUT, attempts=1,
+                                       params={"seriesId": series_id, "seasonNumber": season_number})
+        except ConnectionError:
+            raise ConnectionError(f"Sonarr's search failed or took longer than {SEARCH_TIMEOUT // 60} minutes")
 
     async def get_grab_history(self, series_id: int, season_number: Optional[int] = None) -> list:
         """Get the grabs Sonarr has recorded for a season."""
