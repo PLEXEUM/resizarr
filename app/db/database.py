@@ -20,6 +20,15 @@ def init_db():
     cursor = conn.cursor()
 
     cursor.executescript("""
+        CREATE TABLE IF NOT EXISTS config (
+            id INTEGER PRIMARY KEY,
+            radarr_url TEXT,
+            radarr_api_key TEXT,
+            api_key TEXT,
+            quality_profile_id INTEGER,
+            quality_profile_name TEXT
+        );
+
         CREATE TABLE IF NOT EXISTS completed_jobs (
             id INTEGER PRIMARY KEY,
             movie_id INTEGER,
