@@ -20,6 +20,15 @@ def init_db():
     cursor = conn.cursor()
 
     cursor.executescript("""
+        CREATE TABLE IF NOT EXISTS config (
+            id INTEGER PRIMARY KEY,
+            radarr_url TEXT,
+            radarr_api_key TEXT,
+            api_key TEXT,
+            quality_profile_id INTEGER,
+            quality_profile_name TEXT
+        );
+
         CREATE TABLE IF NOT EXISTS completed_jobs (
             id INTEGER PRIMARY KEY,
             movie_id INTEGER,
@@ -228,6 +237,31 @@ def init_db():
     if 'error_message' not in pending_columns:
         cursor.execute("ALTER TABLE pending_replacements ADD COLUMN error_message TEXT")
         print("Added 'error_message' column to pending_replacements table")
+
+    # Migration: Add the columns used to follow a replacement until it is imported
+    for column, column_type in (('indexer_id', 'INTEGER'), ('movie_file_id', 'INTEGER'),
+                                ('download_id', 'TEXT'), ('import_command_id', 'INTEGER')):
+        if column not in pending_columns:
+            cursor.execute(f"ALTER TABLE pending_replacements ADD COLUMN {column} {column_type}")
+            print(f"Added '{column}' column to pending_replacements table")
+            if column == 'download_id':
+                # Older versions counted every poll of a running download as a failure
+                cursor.execute("UPDATE pending_replacements SET fail_count = 0 WHERE status = 'queued'")
+
+    # Migration: Add the columns used for Sonarr. For Sonarr, movie_id holds the series ID.
+    for table, columns in (
+        ('config', (('sonarr_url', 'TEXT'), ('sonarr_api_key', 'TEXT'))),
+        ('pending_replacements', (('app', "TEXT DEFAULT 'radarr'"), ('season_number', 'INTEGER'),
+                                  ('episode_file_ids', 'TEXT'))),
+        ('completed_jobs', (('app', "TEXT DEFAULT 'radarr'"), ('season_number', 'INTEGER'))),
+        ('run_history', (('app', "TEXT DEFAULT 'radarr'"),)),
+    ):
+        cursor.execute(f"PRAGMA table_info({table})")
+        existing = [row[1] for row in cursor.fetchall()]
+        for column, column_type in columns:
+            if column not in existing:
+                cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_type}")
+                print(f"Added '{column}' column to {table} table")
 
     # Migration: Add run_details table for tracking movie details per run
     cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='run_details'")

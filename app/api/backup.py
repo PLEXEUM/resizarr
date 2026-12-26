@@ -2,6 +2,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from datetime import datetime
+from typing import Optional
+from app.core.clients import RULES_ID
 from app.db.database import get_connection
 from app.utils.logger import get_logger
 import json
@@ -18,6 +20,7 @@ async def export_backup():
     try:
         config = conn.execute("SELECT * FROM config WHERE id = 1").fetchone()
         rules = conn.execute("SELECT * FROM rules WHERE id = 1").fetchone()
+        sonarr_rules = conn.execute("SELECT * FROM rules WHERE id = ?", (RULES_ID["sonarr"],)).fetchone()
         settings = conn.execute("SELECT * FROM settings WHERE id = 1").fetchone()
         pending = conn.execute("""
             SELECT * FROM pending_replacements
@@ -29,11 +32,13 @@ async def export_backup():
             "exported_at": datetime.utcnow().isoformat(),
             "config": {
                 "radarr_url": config["radarr_url"] if config else None,
+                "sonarr_url": config["sonarr_url"] if config else None,
                 "quality_profile_id": config["quality_profile_id"] if config else None,
                 "quality_profile_name": config["quality_profile_name"] if config else None
                 # NOTE: API keys are intentionally excluded from backup
             },
             "rules": dict(rules) if rules else None,
+            "sonarr_rules": dict(sonarr_rules) if sonarr_rules else None,
             "settings": dict(settings) if settings else None,
             "pending_replacements": [dict(p) for p in pending]
         }
@@ -55,8 +60,9 @@ async def export_backup():
 class RestoreInput(BaseModel):
     backup_version: str
     config: dict
-    rules: dict = None
-    settings: dict = None
+    rules: Optional[dict] = None
+    sonarr_rules: Optional[dict] = None
+    settings: Optional[dict] = None
     pending_replacements: list = []
 
 
@@ -77,11 +83,13 @@ async def import_backup(data: RestoreInput):
             conn.execute("""
                 UPDATE config SET
                     radarr_url = ?,
+                    sonarr_url = ?,
                     quality_profile_id = ?,
                     quality_profile_name = ?
                 WHERE id = 1
             """, (
                 data.config.get("radarr_url"),
+                data.config.get("sonarr_url"),
                 data.config.get("quality_profile_id"),
                 data.config.get("quality_profile_name")
             ))
@@ -110,6 +118,12 @@ async def import_backup(data: RestoreInput):
                 data.rules.get("trigger_logic")
             ))
 
+        if data.sonarr_rules:
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(rules)") if row[1] in data.sonarr_rules]
+            values = {**data.sonarr_rules, "id": RULES_ID["sonarr"]}
+            conn.execute(f"INSERT OR REPLACE INTO rules ({', '.join(columns)}) "
+                         f"VALUES ({', '.join('?' * len(columns))})", [values[c] for c in columns])
+
         # Restore settings
         if data.settings:
             conn.execute("""
@@ -137,8 +151,8 @@ async def import_backup(data: RestoreInput):
                     INSERT OR IGNORE INTO pending_replacements
                     (movie_id, movie_title, current_size_gb, current_quality,
                      found_size_gb, found_quality, quality_downgrade, status,
-                     created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     created_at, app, season_number)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     record.get("movie_id"),
                     record.get("movie_title"),
@@ -148,7 +162,9 @@ async def import_backup(data: RestoreInput):
                     record.get("found_quality"),
                     record.get("quality_downgrade", 0),
                     record.get("status", "pending"),
-                    record.get("created_at")
+                    record.get("created_at"),
+                    record.get("app") or "radarr",
+                    record.get("season_number")
                 ))
 
         conn.commit()

@@ -10,7 +10,7 @@ from app.utils.logger import get_logger
 from app.core.radarr_client import RadarrClient
 from app.core.quality_checker import check_quality
 from app.db.database import get_connection
-from app.api.pending import add_completed_job
+from app.api.pending import approve_record
 from app.utils.quality_ranking import get_quality_resolution
 
 logger = get_logger()
@@ -55,16 +55,28 @@ def matches_condition(file_size_gb: float, operator: str, threshold_gb: float) -
         return file_size_gb < threshold_gb
     return False
 
-def extract_proper_guid(release: dict) -> str:
-    """Extract the proper GUID format that Radarr expects for downloads."""
-    guid = release.get('guid', '')
-    if ':' in guid and not guid.startswith('http'):
-        return guid
-    if guid.startswith('http'):
-        match = re.search(r'/(\d+)(?:\.|$)', guid)
-        if match and release.get('indexer'):
-            return f"{release.get('indexer')}:{match.group(1)}"
-    return guid
+def insert_replacement(conn, movie: dict, size_gb: float, current_quality: str, candidate: dict,
+                       is_downgrade: bool, mode: str, run_id: int, app: str = "radarr",
+                       season_number: Optional[int] = None) -> dict:
+    """Add a pending replacement and return it. For Sonarr, `movie` holds the series ID and season title."""
+    release = candidate["release"]
+    record_id = conn.execute("""
+        INSERT INTO pending_replacements
+        (movie_id, movie_title, movie_year, current_size_gb, current_quality,
+         found_size_gb, found_quality, quality_downgrade, status,
+         release_guid, indexer_id, download_url, mode, indexer, seeders, release_title, tmdb_rating, run_id,
+         app, season_number)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        movie.get("id"), movie.get("title", "Unknown"), movie.get("year"), size_gb, str(current_quality),
+        candidate["size_gb"], str(candidate["quality"]), 1 if is_downgrade else 0,
+        release.get("guid"), release.get("indexerId"), candidate.get("download_url"), mode,
+        release.get("indexer"), candidate.get("peers", 0), release.get("title"),
+        movie.get("ratings", {}).get("tmdb", {}).get("value") or movie.get("tmdbRating"), run_id,
+        app, season_number
+    )).lastrowid
+    conn.commit()
+    return dict(conn.execute("SELECT * FROM pending_replacements WHERE id = ?", (record_id,)).fetchone())
 
 def extract_quality_value(quality_name: str) -> int:
     """Extract resolution from quality name using the comprehensive ranking system."""
@@ -163,7 +175,7 @@ async def run_resizarr(
     try:
         # --- CLEAR EXISTING PENDING APPROVALS ---
         # Clear existing pending approvals before new run
-        deleted_count = conn.execute("DELETE FROM pending_replacements WHERE status = 'pending'")
+        deleted_count = conn.execute("DELETE FROM pending_replacements WHERE status = 'pending' AND app = 'radarr'")
         conn.commit()
         logger.info(f"Cleared {deleted_count.rowcount} existing pending approvals before new run")
         # --- END CLEAR BLOCK ---
@@ -210,14 +222,6 @@ async def run_resizarr(
         # New settings (Node.js-inspired improvements)
         delay_seconds = int(rules.get("operation_delay_seconds", 3))
         folder_pattern = rules.get("folder_pattern")
-
-        # Auto-cleanup of stale queued records
-        conn.execute("""
-            UPDATE pending_replacements 
-            SET status = 'pending', queued_at = NULL 
-            WHERE status = 'queued' AND queued_at < datetime('now', '-1 hour')
-        """)
-        conn.commit()
 
         # Load caches
         profiles_cache = [dict(p) for p in conn.execute("SELECT * FROM quality_profiles_cache").fetchall()]
@@ -396,9 +400,8 @@ async def run_resizarr(
                 first_batch = candidates[start_index:end_index] if start_index < len(candidates) else []
     
                 # Then process the first (batch_limit - remaining) from the start
-                wrap_count = batch_limit - remaining
-                if wrap_count > len(candidates):
-                    wrap_count = len(candidates)
+                # (stop at start_index, or the same movies would be processed twice)
+                wrap_count = min(batch_limit - remaining, start_index, len(candidates))
                 second_batch = candidates[0:wrap_count]
     
                 candidates = first_batch + second_batch
@@ -533,6 +536,7 @@ async def run_resizarr(
                 recently_resized = conn.execute("""
                     SELECT 1 FROM completed_jobs
                     WHERE movie_id = ?
+                      AND app = 'radarr'
                       AND status IN ('queued', 'completed')
                       AND completed_at > datetime('now', ?)
                     LIMIT 1
@@ -573,8 +577,12 @@ async def run_resizarr(
                 release_tmdb = release.get("tmdbId")
                 release_title = release.get("title", "")
     
-                # Check TMDB match first (most reliable)
-                if movie_tmdb_id and release_tmdb == movie_tmdb_id:
+                # Radarr already worked out which movie a release belongs to (most reliable). Without this, a short
+                # title like "Jungle" also matches "Jumanji: Welcome to the Jungle".
+                if release.get("mappedMovieId"):
+                    (tmdb_matched if release["mappedMovieId"] == movie_id else wrong_tmdb_id).append(release)
+                # Check TMDB match next
+                elif movie_tmdb_id and release_tmdb == movie_tmdb_id:
                     tmdb_matched.append(release)
                 # Check title match (catches releases without TMDB IDs)
                 elif movie_title and re.sub(r'[^a-z0-9]', '', movie_title.lower()) in re.sub(r'[^a-z0-9]', '', release_title.lower()):
@@ -931,24 +939,8 @@ async def run_resizarr(
                         outcome = "Pending Approval"
                         quality_decision = reason
                         # In dry-run, insert into pending_replacements for preview
-                        proper_guid = extract_proper_guid(best_candidate.get("release", {}))
-                        release = best_candidate.get("release", {})
-                        tmdb_rating = movie.get("ratings", {}).get("tmdb", {}).get("value") or movie.get("tmdbRating")
-                        
-                        conn.execute("""
-                            INSERT INTO pending_replacements
-                            (movie_id, movie_title, movie_year, current_size_gb, current_quality,
-                             found_size_gb, found_quality, quality_downgrade, status,
-                             release_guid, download_url, mode, indexer, seeders, release_title, tmdb_rating, run_id)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 'dry_run', ?, ?, ?, ?, ?)
-                        """, (
-                            movie_id, movie_title, movie.get("year"), size_gb, str(current_quality),
-                            found_size_gb, str(found_quality), 1 if is_downgrade else 0,
-                            proper_guid, best_candidate.get("download_url"),
-                            release.get("indexer"), best_candidate.get("peers", 0), release.get("title"), tmdb_rating,
-                            run_id_from_db
-                        ))
-                        conn.commit()
+                        insert_replacement(conn, movie, size_gb, current_quality, best_candidate,
+                                           is_downgrade, "dry_run", run_id_from_db)
                         summary["pending_approval"] += 1
                 
                 csv_rows.append({
@@ -972,163 +964,21 @@ async def run_resizarr(
             if not should_proceed:
                 continue
 
-            if rules["trigger_logic"] == "manual":
-                proper_guid = extract_proper_guid(best_candidate.get("release", {}))
-                release = best_candidate.get("release", {})
+            mode = rules["trigger_logic"]
+            record = insert_replacement(conn, movie, size_gb, current_quality, best_candidate,
+                                        is_downgrade, mode, run_id_from_db)
 
-                tmdb_rating = movie.get("ratings", {}).get("tmdb", {}).get("value") or movie.get("tmdbRating")
-
-                conn.execute("""
-                    INSERT INTO pending_replacements
-                    (movie_id, movie_title, movie_year, current_size_gb, current_quality,
-                     found_size_gb, found_quality, quality_downgrade, status,
-                     release_guid, download_url, mode, indexer, seeders, release_title, tmdb_rating, run_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 'manual', ?, ?, ?, ?, ?)
-                """, (
-                    movie_id, movie_title, movie.get("year"), size_gb, str(current_quality),
-                    found_size_gb, str(found_quality), 1 if is_downgrade else 0,
-                    proper_guid, best_candidate.get("download_url"),
-                    release.get("indexer"), best_candidate.get("peers", 0), release.get("title"), tmdb_rating,
-                    run_id_from_db
-                ))
-                conn.commit()
-
+            if mode == "manual":
                 summary["pending_approval"] += 1
                 continue
 
-            # Quality match mode - auto queue if quality matches
-            # Quality match mode - auto queue if quality matches
-            if rules["trigger_logic"] == "quality_match" and should_proceed:
-                try:
-                    proper_guid = extract_proper_guid(best_candidate.get("release", {}))
-                    download_url = best_candidate.get("download_url", "")
-                    original_guid = best_candidate.get("release", {}).get("guid", "")
-                    release = best_candidate.get("release", {})
-                    release_title = release.get("title", f"{movie_title} 2025")
-
-                    if original_guid.startswith("http"):
-                        torrent_id = None
-                        match = re.search(r'torrentid=(\d+)', original_guid)
-                        if match:
-                            torrent_id = match.group(1)
-                            proper_guid = f"Prowlarr:{torrent_id}"
-                        else:
-                            match = re.search(r'/(\d+)(?:/|$)', original_guid)
-                            if match:
-                                torrent_id = match.group(1)
-                                proper_guid = f"Prowlarr:{torrent_id}"
-
-                    logger.info(f"Deleting existing file for '{movie_title}' before replacement")
-                    await client.delete_movie_file_only(movie_id)
-
-                    await client.download_release_by_guid(
-                        movie_id=movie_id,
-                        guid=proper_guid,
-                        indexerId=1,
-                        download_url=download_url,
-                        title=release_title,
-                        publish_date=datetime.utcnow().isoformat()
-                    )
-        
-                    summary["replacements_queued"] += 1
-
-                    # Insert into pending_replacements for poller tracking
-                    conn.execute("""
-                        INSERT INTO pending_replacements
-                        (movie_id, movie_title, movie_year, current_size_gb, current_quality,
-                         found_size_gb, found_quality, quality_downgrade, status,
-                         release_guid, download_url, mode, indexer, seeders, release_title, tmdb_rating, run_id)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 'quality_match', ?, ?, ?, ?, ?)
-                    """, (
-                        movie_id, movie_title, movie.get("year"), size_gb, str(current_quality),
-                        found_size_gb, str(found_quality), 1 if is_downgrade else 0,
-                        proper_guid, download_url,
-                        release.get("indexer"), best_candidate.get("peers", 0), release_title,
-                        movie.get("ratings", {}).get("tmdb", {}).get("value") or movie.get("tmdbRating"),
-                        run_id_from_db
-                    ))
-                    conn.commit()
-
-                    # Add to completed jobs
-                    await add_completed_job(
-                        movie_id=movie_id,
-                        movie_title=movie_title,
-                        movie_year=movie.get("year", 0),
-                        current_size_gb=size_gb,
-                        current_quality=current_quality,
-                        found_size_gb=found_size_gb,
-                        found_quality=found_quality,
-                        mode="quality_match",
-                        status="queued",
-                        indexer=release.get("indexer"),
-                        seeders=best_candidate.get("peers", 0),
-                        tmdb_rating=movie.get("ratings", {}).get("tmdb", {}).get("value") or movie.get("tmdbRating"),
-                        run_id=run_id_from_db,
-                        conn=conn
-                    )
-
-                    logger.info(f"[QUALITY MATCH MODE] Queued release for {movie_title}: {found_size_gb:.2f}GB, Quality: {found_quality}")
-                except Exception as e:
-                    logger.error(f"Failed to queue release for {movie_title}: {e}")
-                    summary["replacements_failed"] += 1
-                continue
-
-            # Auto mode
-            if rules["trigger_logic"] == "auto":
-                proper_guid = extract_proper_guid(best_candidate.get("release", {}))
-                download_url = best_candidate.get("download_url", "")
-                release = best_candidate.get("release", {})
-                release_title = release.get("title", f"{movie_title} 2025")
-
-                logger.info(f"Deleting existing file for '{movie_title}' before replacement")
-                await client.delete_movie_file_only(movie_id)
-
-                await client.download_release_by_guid(
-                    movie_id=movie_id,
-                    guid=proper_guid,
-                    indexerId=1,
-                    download_url=download_url,
-                    title=release_title,
-                    publish_date=datetime.utcnow().isoformat()
-                )
+            # Auto and quality match mode: start right away. The current file is only replaced after the download.
+            try:
+                await approve_record(conn, client, record, mode=mode)
                 summary["replacements_queued"] += 1
-    
-                # Insert into pending_replacements for poller tracking
-                conn.execute("""
-                    INSERT INTO pending_replacements
-                    (movie_id, movie_title, movie_year, current_size_gb, current_quality,
-                    found_size_gb, found_quality, quality_downgrade, status,
-                    release_guid, download_url, mode, indexer, seeders, release_title, tmdb_rating, run_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 'auto', ?, ?, ?, ?, ?)
-                """, (
-                    movie_id, movie_title, movie.get("year"), size_gb, str(current_quality),
-                    found_size_gb, str(found_quality), 1 if is_downgrade else 0,
-                    proper_guid, download_url,
-                    release.get("indexer"), best_candidate.get("peers", 0), release_title,
-                    movie.get("ratings", {}).get("tmdb", {}).get("value") or movie.get("tmdbRating"),
-                    run_id_from_db
-                ))
-                conn.commit()
-    
-                # Add to completed jobs
-                await add_completed_job(
-                    movie_id=movie_id,
-                    movie_title=movie_title,
-                    movie_year=movie.get("year", 0),
-                    current_size_gb=size_gb,
-                    current_quality=current_quality,
-                    found_size_gb=found_size_gb,
-                    found_quality=found_quality,
-                    mode="auto",
-                    status="queued",
-                    indexer=release.get("indexer"),
-                    seeders=best_candidate.get("peers", 0),
-                    tmdb_rating=movie.get("ratings", {}).get("tmdb", {}).get("value") or movie.get("tmdbRating"),
-                    run_id=run_id_from_db,
-                    conn=conn
-                )
-    
-                logger.info(f"[AUTO MODE] Queued release for {movie_title}: {found_size_gb:.2f} GB")
+            except Exception as e:
+                logger.error(f"Failed to queue release for {movie_title}: {e}")
+                summary["replacements_failed"] += 1
 
             # NOTE: last_processed_movie_id is now saved in the batch update above
             # No need for separate update here
