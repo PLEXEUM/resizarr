@@ -35,8 +35,7 @@ class SonarrClient(RadarrClient):
     async def search_season(self, series_id: int, season_number: int) -> list:
         """Search all indexers for a season.
 
-        This can take minutes for anime, where Sonarr also searches every episode. Not retried, because Sonarr
-        would start the whole search again.
+        Not retried after a timeout, because Sonarr is still busy with the first search and would start another.
         """
         try:
             return await self._request("GET", "release", timeout=SEARCH_TIMEOUT, attempts=1,

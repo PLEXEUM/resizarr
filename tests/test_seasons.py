@@ -51,6 +51,12 @@ class FindSeasonsTest(unittest.TestCase):
     def test_skips_incomplete_and_airing_seasons(self):
         self.assertEqual(self.seasons(totalEpisodeCount=12), [])
 
+    def test_skips_anime(self):
+        stats = {"episodeFileCount": 10, "totalEpisodeCount": 10, "sizeOnDisk": 50 * GB}
+        series = {"id": 7, "title": "Show", "seasons": [{"seasonNumber": 1, "statistics": stats}]}
+        self.assertEqual(len(find_oversized_seasons([{**series, "seriesType": "standard"}], RULES)), 1)
+        self.assertEqual(find_oversized_seasons([{**series, "seriesType": "anime"}], RULES), [])
+
     def test_batches_continue_and_start_over(self):
         seasons = [{"key": k} for k in "abc"]
         batch, checked = next_batch(seasons, [], 2)

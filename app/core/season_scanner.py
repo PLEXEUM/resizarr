@@ -34,6 +34,10 @@ def find_oversized_seasons(series_list: list, rules: dict) -> list:
     threshold = size_to_gb(rules["current_size"], rules["current_unit"])
     seasons = []
     for series in series_list:
+        # For anime, Sonarr searches every episode separately and keeps going after we stop waiting. That can take
+        # 20 minutes per season and slows down all other searches.
+        if series.get("seriesType") == "anime":
+            continue
         if rules.get("folder_pattern") and not re.search(rules["folder_pattern"], series.get("path", ""), re.I):
             continue
         for season in series.get("seasons", []):
@@ -154,9 +158,7 @@ async def run_season_scan(dry_run: bool = False, batch_limit: int = 0, progress_
 
         state = conn.execute("SELECT candidate_snapshot FROM run_state WHERE id = ?", (RULES_ID["sonarr"],)).fetchone()
         batch, checked = next_batch(seasons, json.loads(state[0] or "[]") if state else [], batch_limit)
-        conn.execute("INSERT OR REPLACE INTO run_state (id, candidate_snapshot, last_run_date) "
-                     "VALUES (?, ?, datetime('now'))", (RULES_ID["sonarr"], json.dumps(checked)))
-        conn.commit()
+        _save_checked(conn, checked)
         logger.info(f"Found {len(seasons)} oversized seasons, checking {len(batch)}")
 
         csv_rows = []
@@ -177,11 +179,14 @@ async def run_season_scan(dry_run: bool = False, batch_limit: int = 0, progress_
             except Exception as e:
                 logger.error(f"Could not check {season['title']}: {e}")
                 result = {"count": "quality_skipped", "outcome": "Skipped", "reason": f"❌ {e}"}
+                if season["key"] in checked:
+                    checked.remove(season["key"])  # try again in the next scan
             summary[result["count"]] += 1
             _save_details(conn, db_run_id, season, result)
             csv_rows.append(_csv_row(season, result))
             await asyncio.sleep(rules.get("operation_delay_seconds") or 0)
 
+        _save_checked(conn, checked)
         conn.execute("""
             UPDATE run_history SET completed_at = ?, total_movies_processed = ?, candidates_found = ?,
                 replacements_queued = ?, replacements_failed = ?, quality_skipped = ?, no_releases_found = ?,
@@ -242,6 +247,13 @@ async def _check_season(client, conn, season: dict, rules: dict, exclusions: dic
         return {"count": "replacements_queued", "outcome": "Queued", **found}
     except Exception as e:
         return {"count": "replacements_failed", "outcome": "Failed", **found, "reason": f"❌ {e}"}
+
+
+def _save_checked(conn, checked: list):
+    """Remember which seasons were checked, so the next scan continues with the rest."""
+    conn.execute("INSERT OR REPLACE INTO run_state (id, candidate_snapshot, last_run_date) "
+                 "VALUES (?, ?, datetime('now'))", (RULES_ID["sonarr"], json.dumps(checked)))
+    conn.commit()
 
 
 def _save_details(conn, db_run_id: int, season: dict, result: dict):

@@ -45,6 +45,7 @@ Sonarr is optional. Add it under **Settings**, then choose **Seasons (Sonarr)** 
 
 - Sizes are **per episode**, so one rule works for short and long seasons.
 - Only complete seasons are scanned. Specials, seasons with missing episodes and seasons that are still airing are skipped.
+- Series with the type **Anime** in Sonarr are skipped, because Sonarr searches those episode by episode, which can take 20 minutes per season.
 - A season is replaced with one season pack for exactly that season. Single episodes and multi-season packs are not used.
 - As with movies, the current episodes stay in place until the pack has been downloaded. Episodes that are missing from the pack, or not smaller, are kept.
 
