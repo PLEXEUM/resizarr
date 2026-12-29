@@ -12,10 +12,14 @@
                 <h2 class="card-header-title">Completed Jobs</h2>
                 <p class="card-header-subtitle">History of movies that were replaced, queued, or rejected</p>
             </div>
-            <div class="ml-auto flex gap-2">
+            <div class="ml-auto flex gap-2 items-center">
+                <label class="flex items-center gap-2 text-sm" style="color: var(--text-secondary); cursor: pointer;">
+                    <input type="checkbox" id="hide-completed" onchange="loadCompleted(1)">
+                    Hide Completed
+                </label>
                 <button onclick="updateMissingDetails()"
                 class="btn-sm btn-outline"    
-                title="Manually check if queued replacements have completed">
+                title="Manually check if queued and failed replacements have completed">
                     🔄 Refresh Status
                 </button>
                 <button onclick="clearCompletedJobs()"
@@ -65,16 +69,21 @@
 
     async function loadCompleted(page) {
         currentPage = page;
+        const hideCompleted = document.getElementById('hide-completed')?.checked;
+        const hideParam = hideCompleted ? '&hide_completed=true' : '';
         try {
-            const res = await fetch(`/api/completed?page=${page}&per_page=20`);
+            const res = await fetch(`/api/completed?page=${page}&per_page=20${hideParam}`);
             const data = await res.json();
             const tbody = document.getElementById('completed-table');
 
             if (!data.records || data.records.length === 0) {
+                const emptyMsg = hideCompleted
+                    ? 'No failed, queued, or rejected jobs 🎉'
+                    : 'No completed jobs yet.';
                 tbody.innerHTML = `
                     <tr>
                         <td colspan="8" class="text-center py-8" style="color: var(--text-secondary)">
-                            No completed jobs yet.
+                            ${emptyMsg}
                         </td>
                     </tr>`;
                 document.getElementById('pagination').innerHTML = '';
@@ -177,7 +186,7 @@
     }
 
     async function updateMissingDetails() {
-        if (!confirm('This will manually check all queued replacements to see if they have completed. Continue?')) return;
+        if (!confirm('This will check all queued and failed replacements to see if they have completed. Continue?')) return;
     
         const btn = event.target;
         btn.disabled = true;

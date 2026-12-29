@@ -333,22 +333,27 @@ async def delete_pending(record_id: int):
 
 # ========== COMPLETED JOBS ENDPOINTS ==========
 @router.get("/completed")
-async def get_completed(page: int = 1, per_page: int = 20):
-    """Get paginated completed jobs."""
+async def get_completed(page: int = 1, per_page: int = 20, hide_completed: bool = False):
+    """Get paginated completed jobs. Optionally hide fully-completed rows."""
     offset = (page - 1) * per_page
-    
+
     conn = get_connection()
-    
-    total = conn.execute("SELECT COUNT(*) FROM completed_jobs").fetchone()[0]
-    
-    records = conn.execute("""
+
+    where = "WHERE status != 'completed'" if hide_completed else ""
+
+    total = conn.execute(
+        f"SELECT COUNT(*) FROM completed_jobs {where}"
+    ).fetchone()[0]
+
+    records = conn.execute(f"""
         SELECT * FROM completed_jobs
+        {where}
         ORDER BY completed_at DESC
         LIMIT ? OFFSET ?
     """, (per_page, offset)).fetchall()
-    
+
     conn.close()
-    
+
     return {
         "total": total,
         "page": page,
@@ -399,15 +404,29 @@ async def add_completed_job(movie_id: int, movie_title: str, movie_year: int,
 
 @router.post("/completed/update-missing-details")
 async def update_missing_completed_details():
-    """Manually check status of queued jobs using the poller logic."""
+    """Manually check status of queued and failed jobs."""
     from app.core.poller import poll_pending_replacements
-    
+    from app.core.scanner import heal_failed_completed_jobs
+
     try:
         logger.info("Manual status refresh triggered via Update Missing Details button")
         await poll_pending_replacements()
+
+        # Heal any failed rows whose download has since landed
+        conn = get_connection()
+        try:
+            config = conn.execute("SELECT * FROM config WHERE id = 1").fetchone()
+            if config and config["radarr_url"] and config["radarr_api_key"]:
+                client = RadarrClient(config["radarr_url"], config["radarr_api_key"])
+                await heal_failed_completed_jobs(client, conn)
+            else:
+                logger.warning("Radarr not configured - skipping heal on refresh")
+        finally:
+            conn.close()
+
         return {
             "success": True,
-            "message": "Status refresh completed - queued jobs updated"
+            "message": "Refresh complete"
         }
     except Exception as e:
         logger.error(f"Failed to refresh status: {e}")
