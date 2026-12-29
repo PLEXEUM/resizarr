@@ -120,6 +120,105 @@ async def cancel_active_run(run_id: str) -> bool:
         cancel_event.set()
     return True
 
+async def heal_failed_completed_jobs(client, conn):
+    """Recheck completed_jobs rows marked failed and promote any that have
+    since completed in Radarr.
+
+    Runs at the start of each non-dry scan. Rows that haven't completed are
+    left as failed and retried on the next scan.
+    """
+    failed_rows = conn.execute("""
+        SELECT * FROM completed_jobs
+        WHERE status = 'failed'
+    """).fetchall()
+
+    if not failed_rows:
+        return
+
+    logger.info(f"Healing: rechecking {len(failed_rows)} failed replacement(s)")
+
+    for row in failed_rows:
+        movie_id = row["movie_id"]
+        movie_title = row["movie_title"]
+        original_size_gb = row["current_size_gb"]
+        original_quality = row["current_quality"]
+
+        try:
+            movie = await client.get_movie(movie_id)
+            movie_file = movie.get("movieFile")
+
+            if not movie_file:
+                logger.debug(f"Heal: no file yet for '{movie_title}', leaving failed")
+                continue
+
+            current_size_gb = movie_file.get("size", 0) / (1024 ** 3)
+
+            current_quality = "Unknown"
+            file_quality_wrapper = movie_file.get("quality", {})
+            if isinstance(file_quality_wrapper, dict):
+                file_quality_obj = file_quality_wrapper.get("quality", {})
+                if isinstance(file_quality_obj, dict):
+                    current_quality = file_quality_obj.get("name", "Unknown")
+
+            size_changed = abs(current_size_gb - original_size_gb) > 0.01
+            quality_changed = (
+                current_quality != original_quality
+                and current_quality != "Unknown"
+            )
+            already_completed = (
+                row["found_size_gb"] is not None and row["found_size_gb"] > 0
+            )
+
+            if not (size_changed or quality_changed or already_completed):
+                logger.debug(
+                    f"Heal: no change yet for '{movie_title}' "
+                    f"({current_size_gb:.2f}GB, {current_quality})"
+                )
+                continue
+
+            logger.info(
+                f"✅ Healed failed replacement for '{movie_title}': "
+                f"{original_size_gb:.2f}GB → {current_size_gb:.2f}GB "
+                f"({current_quality})"
+            )
+
+            completed_at = datetime.utcnow()
+
+            # Promote completed_jobs row
+            conn.execute("""
+                UPDATE completed_jobs
+                SET status = 'completed',
+                    completed_at = ?,
+                    found_size_gb = ?,
+                    found_quality = ?
+                WHERE id = ?
+            """, (completed_at, current_size_gb, current_quality, row["id"]))
+
+            # Promote matching pending_replacements row (if any)
+            conn.execute("""
+                UPDATE pending_replacements
+                SET status = 'completed',
+                    completed_at = ?,
+                    found_size_gb = ?,
+                    found_quality = ?,
+                    error_message = NULL
+                WHERE movie_id = ? AND status = 'failed'
+            """, (completed_at, current_size_gb, current_quality, movie_id))
+
+            # Credit space saved (failed rows were never counted)
+            space_saved = original_size_gb - current_size_gb
+            if space_saved > 0:
+                conn.execute("""
+                    UPDATE stats
+                    SET total_space_saved_gb = total_space_saved_gb + ?
+                    WHERE id = 1
+                """, (space_saved,))
+
+            conn.commit()
+
+        except Exception as e:
+            logger.error(f"Heal failed for '{movie_title}': {e}")
+
 async def run_resizarr(
     dry_run: bool = False,
     batch_limit: int = 0,
@@ -238,6 +337,11 @@ async def run_resizarr(
             logger.info("ℹ️ No snapshot found in database, will create new one")
 
         client = RadarrClient(config["radarr_url"], config["radarr_api_key"])
+
+        # Heal any previously-failed replacements that have since completed
+        if not dry_run:
+            await heal_failed_completed_jobs(client, conn)
+
         movies = await client.get_movies()
         logger.info(f"Found {len(movies)} movies")
 
